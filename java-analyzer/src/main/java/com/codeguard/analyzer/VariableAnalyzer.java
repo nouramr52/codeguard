@@ -1,0 +1,226 @@
+package com.codeguard.analyzer;
+
+import com.codeguard.model.Issue;
+import com.codeguard.util.AstUtils;
+import com.codeguard.util.TypeUtils;
+import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.AssignExpr;
+import com.github.javaparser.ast.expr.CastExpr;
+import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.NameExpr;
+import com.github.javaparser.ast.expr.VariableDeclarationExpr;
+import com.github.javaparser.ast.stmt.BlockStmt;
+import com.github.javaparser.ast.stmt.ExpressionStmt;
+import com.github.javaparser.ast.stmt.ForEachStmt;
+import com.github.javaparser.ast.stmt.Statement;
+import com.github.javaparser.ast.stmt.TryStmt;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * AST-based checks for variables and data handling:
+ * VAR-01/VAR-04 unused variables (one shared check), VAR-03 uninitialized variables
+ * (simple straight-line cases) and VAR-06 unsafe explicit casts.
+ *
+ * VAR-02 (undefined variables), VAR-05 (incorrect types) and implicit narrowing are
+ * reported by the Java compiler in {@link CompilerAnalyzer}.
+ */
+public class VariableAnalyzer {
+
+    public List<Issue> analyze(CompilationUnit unit) {
+        List<Issue> issues = new ArrayList<>();
+        for (VariableDeclarator variable : unit.findAll(VariableDeclarator.class)) {
+            if (isLocalVariable(variable)) {
+                checkUnusedVariable(variable, issues);
+                checkUninitializedVariable(variable, issues);
+            }
+        }
+        for (CastExpr cast : unit.findAll(CastExpr.class)) {
+            checkUnsafeCast(cast, issues);
+        }
+        return issues;
+    }
+
+    /** Local variables are declared inside methods; fields are declared directly in a class. */
+    private boolean isLocalVariable(VariableDeclarator variable) {
+        return variable.getParentNode().orElse(null) instanceof VariableDeclarationExpr;
+    }
+
+    // ---------------------------------------------------------------- VAR-01 / VAR-04
+
+    /**
+     * VAR-01 "unused variables" and VAR-04 "variable declared but never used" describe the
+     * same problem, so one check produces a single finding that covers both requirements.
+     */
+    private void checkUnusedVariable(VariableDeclarator variable, List<Issue> issues) {
+        String name = variable.getNameAsString();
+        Node declarationExpr = variable.getParentNode().get();
+        Node holder = declarationExpr.getParentNode().orElse(null);
+
+        // Skip cases where an unused name is normal: for-each variables, try-with-resources and "ignored" names
+        if (holder instanceof ForEachStmt || holder instanceof TryStmt
+                || name.equals("_") || name.startsWith("ignored")) {
+            return;
+        }
+        Optional<Node> scope = AstUtils.enclosingBody(variable);
+        if (scope.isEmpty()) return;
+
+        List<NameExpr> references = AstUtils.findReferences(scope.get(), variable, name);
+        boolean isRead = false;
+        for (NameExpr reference : references) {
+            if (!AstUtils.isWriteOnly(reference)) {
+                isRead = true;
+                break;
+            }
+        }
+        if (isRead) return;
+
+        String description = references.isEmpty()
+                ? "The local variable '" + name + "' is declared on line " + AstUtils.line(variable)
+                        + " but never used."
+                : "The local variable '" + name + "' is assigned a value, but that value is never read.";
+        String suggestion = "Remove the variable '" + name + "' if it is not needed, or use it where it was intended.";
+        String exampleFix = null;
+        if (variable.getInitializer().isPresent() && variable.getInitializer().get() instanceof MethodCallExpr) {
+            // Removing the variable must keep the method call, because the call may have side effects
+            suggestion = "The method call may still be needed, so keep the call and remove only the unused variable.";
+            exampleFix = variable.getInitializer().get() + ";";
+        }
+
+        issues.add(new Issue("VAR-01", "Unused variable '" + name + "'", Issue.LOW, Issue.DEFINITE,
+                AstUtils.line(variable), AstUtils.column(variable))
+                .alsoCovers("VAR-04")
+                .description(description)
+                .suggestion(suggestion)
+                .exampleFix(exampleFix));
+    }
+
+    // ---------------------------------------------------------------- VAR-03
+
+    /**
+     * Simple straight-line check for "int number; System.out.println(number);".
+     * Statements after the declaration in the same block are inspected in order.
+     * The check stops (no finding) as soon as the variable may be assigned, for example
+     * inside an if or a loop, because then the compiler's flow analysis is needed.
+     */
+    private void checkUninitializedVariable(VariableDeclarator variable, List<Issue> issues) {
+        if (variable.getInitializer().isPresent()) return;
+        Node declarationStatement = variable.getParentNode().flatMap(Node::getParentNode).orElse(null);
+        if (!(declarationStatement instanceof ExpressionStmt)) return;
+        if (!(declarationStatement.getParentNode().orElse(null) instanceof BlockStmt)) return;
+
+        BlockStmt block = (BlockStmt) declarationStatement.getParentNode().get();
+        String name = variable.getNameAsString();
+        List<Statement> statements = block.getStatements();
+        int start = statements.indexOf(declarationStatement);
+
+        for (int i = start + 1; i < statements.size(); i++) {
+            Statement statement = statements.get(i);
+            if (isSimpleAssignmentWithoutRead(statement, variable, name)) return;
+            if (AstUtils.modifiesVariable(statement, name)) return;
+
+            for (NameExpr reference : AstUtils.findReferences(statement, variable, name)) {
+                issues.add(new Issue("VAR-03", "Uninitialized variable '" + name + "'", Issue.HIGH, Issue.DEFINITE,
+                        AstUtils.line(reference), AstUtils.column(reference))
+                        .description("'" + name + "' is declared on line " + AstUtils.line(variable)
+                                + " without a value and is read on line " + AstUtils.line(reference)
+                                + " before anything is assigned to it.")
+                        .suggestion("Give '" + name + "' an initial value when it is declared.")
+                        .exampleFix(variable.getType() + " " + name + " = " + defaultValueFor(variable.getType().asString()) + ";"));
+                return;
+            }
+        }
+    }
+
+    private boolean isSimpleAssignmentWithoutRead(Statement statement, VariableDeclarator variable, String name) {
+        if (!statement.isExpressionStmt()) return false;
+        Expression expression = statement.asExpressionStmt().getExpression();
+        if (!(expression instanceof AssignExpr)) return false;
+        AssignExpr assign = (AssignExpr) expression;
+        return assign.getOperator() == AssignExpr.Operator.ASSIGN
+                && assign.getTarget().isNameExpr()
+                && assign.getTarget().asNameExpr().getNameAsString().equals(name)
+                && AstUtils.findReferences(assign.getValue(), variable, name).isEmpty();
+    }
+
+    private static String defaultValueFor(String type) {
+        switch (type) {
+            case "boolean": return "false";
+            case "char": return "' '";
+            case "double": return "0.0";
+            case "float": return "0.0f";
+            case "long": return "0L";
+            case "int": case "short": case "byte": return "0";
+            case "String": return "\"\"";
+            default: return "null";
+        }
+    }
+
+    // ---------------------------------------------------------------- VAR-06
+
+    /**
+     * Reports explicit casts that convert a wider numeric type to a narrower one,
+     * such as (int) price where price is a double. Safe casts are ignored:
+     * widening casts, casts of constants that fit, object casts and explicit rounding.
+     */
+    private void checkUnsafeCast(CastExpr cast, List<Issue> issues) {
+        if (!cast.getType().isPrimitiveType()) return;
+        String target = cast.getType().asString();
+        Expression operand = AstUtils.unwrap(cast.getExpression());
+        String source = TypeUtils.typeOf(operand);
+        if (!TypeUtils.isNarrowing(source, target)) return;
+        if (isConstantThatFits(operand, target)) return;
+        if (isExplicitRounding(operand) && !target.equals("byte") && !target.equals("short") && !target.equals("char")) return;
+
+        String risk;
+        String exampleFix = null;
+        if (TypeUtils.isFloatingPoint(source) && TypeUtils.isIntegral(target)) {
+            risk = "The fractional part is cut off (for example 19.99 becomes 19, not 20), "
+                    + "and values outside the " + target + " range (" + TypeUtils.rangeOf(target) + ") overflow.";
+            exampleFix = "(" + target + ") Math.round(" + operand + ")  // rounds to the nearest whole number";
+        } else if (source.equals("double") && target.equals("float")) {
+            risk = "A float has fewer significant digits than a double, so precision may be lost.";
+        } else {
+            risk = "Values outside the " + target + " range (" + TypeUtils.rangeOf(target)
+                    + ") silently overflow and wrap around to a different number.";
+            if (source.equals("long") && target.equals("int")) {
+                exampleFix = "Math.toIntExact(" + operand + ")  // throws an exception instead of overflowing";
+            }
+        }
+
+        issues.add(new Issue("VAR-06", "Unsafe narrowing conversion (" + source + " to " + target + ")",
+                Issue.MEDIUM, Issue.POTENTIAL, AstUtils.line(cast), AstUtils.column(cast))
+                .description("The cast " + cast + " converts a " + source + " value to " + target + ". " + risk)
+                .suggestion("Make sure the value always fits, round it explicitly, or keep the wider type " + source + ".")
+                .exampleFix(exampleFix));
+    }
+
+    private boolean isConstantThatFits(Expression operand, String target) {
+        if (operand.isCharLiteralExpr()) return true;
+        if (!operand.isIntegerLiteralExpr()) return false;
+        try {
+            long value = operand.asIntegerLiteralExpr().asNumber().longValue();
+            switch (target) {
+                case "byte": return value >= Byte.MIN_VALUE && value <= Byte.MAX_VALUE;
+                case "short": return value >= Short.MIN_VALUE && value <= Short.MAX_VALUE;
+                case "char": return value >= 0 && value <= Character.MAX_VALUE;
+                default: return true;
+            }
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
+    /** (int) Math.round(x), Math.floor and Math.ceil show that rounding is intended. */
+    private boolean isExplicitRounding(Expression operand) {
+        if (!operand.isMethodCallExpr()) return false;
+        String call = operand.asMethodCallExpr().getNameAsString();
+        String scope = operand.asMethodCallExpr().getScope().map(Object::toString).orElse("");
+        return scope.equals("Math") && (call.equals("round") || call.equals("floor") || call.equals("ceil"));
+    }
+}

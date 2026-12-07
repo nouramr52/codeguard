@@ -1,0 +1,34 @@
+@import "tailwindcss";
+
+/* Base typography */
+html {
+  font-family: ui-sans-serif, system-ui, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  color: #0f172a;
+}
+
+/* Monaco editor: line highlighted after selecting an issue */
+.cg-selected-line {
+  background-color: rgba(37, 99, 235, 0.12);
+  border-left: 3px solid #2563eb;
+}
+.cg-selected-glyph {
+  background-color: #2563eb;
+  border-radius: 50%;
+  margin-left: 6px;
+  width: 8px !important;
+  height: 8px !important;
+  margin-top: 6px;
+}
+.cg-related-line {
+  background-color: rgba(100, 116, 139, 0.10);
+}
+
+/* Print: only the report is printed, on white paper with readable spacing */
+@media print {
+  @page {
+    margin: 16mm;
+  }
+  body {
+    background: white;
+  }
+}
