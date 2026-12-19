@@ -11,6 +11,7 @@ import javax.tools.JavaFileObject;
 import javax.tools.SimpleJavaFileObject;
 import javax.tools.ToolProvider;
 import java.io.IOException;
+import java.io.StringWriter;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -98,25 +99,55 @@ public class CompilerAnalyzer {
             }
         };
 
-        JavaCompiler.CompilationTask task = compiler.getTask(null, null, collector, options, null, List.of(sourceFile));
-        if (task instanceof com.sun.source.util.JavacTask) {
-            try {
+        // Whatever javac prints about its own failures is collected here instead of flooding the error output
+        StringWriter compilerOutput = new StringWriter();
+        JavaCompiler.CompilationTask task = compiler.getTask(compilerOutput, null, collector, options, null, List.of(sourceFile));
+        try {
+            if (task instanceof com.sun.source.util.JavacTask) {
                 // analyze() parses and checks the code without writing any .class files
                 ((com.sun.source.util.JavacTask) task).analyze();
-            } catch (IOException e) {
-                System.err.println("Compiler analysis failed: " + e.getMessage());
+            } else {
+                task.call();
             }
-        } else {
-            task.call();
+        } catch (IOException e) {
+            System.err.println("Compiler analysis failed: " + e.getMessage());
+        } catch (RuntimeException | StackOverflowError e) {
+            // The compiler itself crashed, for example on 3,000 nested parentheses or on a module declaration.
+            // This is reported as one file-level finding; the rest of the analysis still runs.
+            System.err.println("The Java compiler stopped with " + e);
+            errors.add(failureDiagnostic(e));
         }
 
         for (Diagnostic<? extends JavaFileObject> diagnostic : collector.getDiagnostics()) {
             if (diagnostic.getKind() == Diagnostic.Kind.ERROR) {
                 errors.add(new CompilerDiagnostic(diagnostic.getCode(), diagnostic.getMessage(Locale.ENGLISH),
-                        (int) diagnostic.getLineNumber(), (int) diagnostic.getColumnNumber()));
+                        positionOrFileStart(diagnostic.getLineNumber()), positionOrFileStart(diagnostic.getColumnNumber())));
             }
         }
         errors.sort(Comparator.comparingInt(CompilerDiagnostic::getLine).thenComparingInt(CompilerDiagnostic::getColumn));
+    }
+
+    /** javac uses Diagnostic.NOPOS (-1) for an error without a position; such an error belongs to the file as a whole. */
+    static int positionOrFileStart(long position) {
+        return position < 1 ? 1 : (int) position;
+    }
+
+    /** Describes a crash of the compiler itself as a file-level error, so it can be shown like any other finding. */
+    static CompilerDiagnostic failureDiagnostic(Throwable failure) {
+        String message = isStackOverflow(failure)
+                ? "The code is nested too deeply for the Java compiler to process it"
+                : "The Java compiler could not process this code and stopped with an internal error ("
+                        + failure.getClass().getSimpleName() + "). Compiler-based checks were skipped for this file";
+        return new CompilerDiagnostic("codeguard.compiler.failure", message, 1, 1);
+    }
+
+    /** javac usually wraps a StackOverflowError in an IllegalStateException, so the whole cause chain is checked. */
+    private static boolean isStackOverflow(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof StackOverflowError) return true;
+            if (cause.getCause() == cause) break;
+        }
+        return false;
     }
 
     public static boolean isSyntaxError(String code) {

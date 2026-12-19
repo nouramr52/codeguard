@@ -4,12 +4,13 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 
 /**
- * Checks that braces, parentheses and brackets are balanced.
+ * Counts the opening and closing braces of a source file and, when they do not match,
+ * guesses which "{" is probably missing its "}". Parentheses and brackets are paired with a
+ * stack as well, so that a "}" is only matched with the "{" it really closes.
  * It skips comments, string literals, text blocks and character literals,
  * so a "{" inside "a string" or a comment is not counted.
  *
- * It also uses indentation to guess which "{" is missing its "}":
- * a closing brace normally has the same indentation as the line that opened the block.
+ * The guess uses indentation: a closing brace normally has the same indentation as the line that opened the block.
  */
 public class DelimiterScanner {
 
@@ -28,10 +29,7 @@ public class DelimiterScanner {
 
     private int openBraces;
     private int closeBraces;
-    private int openParentheses;
-    private int closeParentheses;
     private int suspiciousBraceLine;
-    private int unexpectedCloserLine;
 
     public DelimiterScanner(String source) {
         scan(source);
@@ -70,11 +68,9 @@ public class DelimiterScanner {
                 if (current == '{' || current == '(' || current == '[') {
                     stack.push(new OpenDelimiter(current, lineNumber, indentation));
                     if (current == '{') openBraces++;
-                    if (current == '(') openParentheses++;
                 } else if (current == '}' || current == ')' || current == ']') {
                     if (current == '}') closeBraces++;
-                    if (current == ')') closeParentheses++;
-                    handleCloser(stack, current, lineNumber, indentation, firstCodeCharacter);
+                    handleCloser(stack, current, indentation, firstCodeCharacter);
                 }
                 if (!Character.isWhitespace(current)) firstCodeCharacter = false;
                 i++;
@@ -82,11 +78,9 @@ public class DelimiterScanner {
         }
     }
 
-    private void handleCloser(Deque<OpenDelimiter> stack, char closer, int line, int indentation,
-                              boolean startsLine) {
+    private void handleCloser(Deque<OpenDelimiter> stack, char closer, int indentation, boolean startsLine) {
         if (stack.isEmpty()) {
-            if (unexpectedCloserLine == 0) unexpectedCloserLine = line;
-            return;
+            return; // a closer without an opener: counted by extraClosingBraces()
         }
         OpenDelimiter opener = stack.pop();
         // A "}" that starts a line but is indented less than its "{" probably closes an outer block,
@@ -121,13 +115,9 @@ public class DelimiterScanner {
 
     public int missingClosingBraces() { return Math.max(0, openBraces - closeBraces); }
     public int extraClosingBraces() { return Math.max(0, closeBraces - openBraces); }
-    public int missingClosingParentheses() { return Math.max(0, openParentheses - closeParentheses); }
     public int getOpenBraces() { return openBraces; }
     public int getCloseBraces() { return closeBraces; }
 
     /** Line of a "{" that is probably never closed, or 0 when indentation gives no hint. */
     public int getSuspiciousBraceLine() { return suspiciousBraceLine; }
-
-    /** Line of the first closing delimiter that has no opening partner, or 0. */
-    public int getUnexpectedCloserLine() { return unexpectedCloserLine; }
 }
