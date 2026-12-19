@@ -2,7 +2,7 @@
 // Everything the user sends is checked here before it reaches the Java analyzer.
 
 const LIMITS = {
-  maxSourceLength: 200000, // characters (about 200 KB)
+  maxSourceLength: 200000, // characters; the frontend upload check uses the same number
   maxLines: 5000,
   maxFilenameLength: 100,
 };
@@ -17,6 +17,21 @@ const SETTING_RULES = {
 
 // A Java file name: a valid class name followed by ".java" (no folders, no "..")
 const FILENAME_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$]*\.java$/;
+
+// Java keywords, literals and restricted type names cannot be class names, so "class.java" is rejected.
+// The same list is in frontend/src/pages/Analyzer.jsx; a backend test checks that both lists are identical.
+const RESERVED_CLASS_NAMES = new Set([
+  'abstract', 'assert', 'boolean', 'break', 'byte', 'case', 'catch', 'char', 'class', 'const', 'continue',
+  'default', 'do', 'double', 'else', 'enum', 'extends', 'final', 'finally', 'float', 'for', 'goto', 'if',
+  'implements', 'import', 'instanceof', 'int', 'interface', 'long', 'native', 'new', 'package', 'private',
+  'protected', 'public', 'return', 'short', 'static', 'strictfp', 'super', 'switch', 'synchronized', 'this',
+  'throw', 'throws', 'transient', 'try', 'void', 'volatile', 'while', 'true', 'false', 'null', '_',
+  'permits', 'record', 'sealed', 'var', 'yield',
+]);
+
+// Control characters that are never valid in Java source: everything below U+0020 except tab, line feed,
+// form feed and carriage return, plus DEL. The same pattern is in frontend/src/pages/Analyzer.jsx.
+const CONTROL_CHARACTERS = /[\u0000-\u0008\u000B\u000E-\u001F\u007F]/;
 
 function getDefaultSettings() {
   const settings = {};
@@ -41,8 +56,15 @@ function validateFilename(filename, errors) {
     errors.push('filename must not contain folders or path separators.');
   } else if (!FILENAME_PATTERN.test(trimmed)) {
     errors.push('filename must be a valid Java file name such as Main.java.');
+  } else if (RESERVED_CLASS_NAMES.has(trimmed.slice(0, -'.java'.length))) {
+    errors.push('filename must not be a reserved Java word (such as class or int); it names the class.');
   }
   return trimmed;
+}
+
+// A final line break does not start a new line of code (same rule as the frontend and the analyzer)
+function countLines(sourceCode) {
+  return sourceCode.replace(/\r?\n$/, '').split('\n').length;
 }
 
 function validateSourceCode(sourceCode, errors) {
@@ -54,8 +76,10 @@ function validateSourceCode(sourceCode, errors) {
     errors.push('sourceCode must not be empty.');
   } else if (sourceCode.length > LIMITS.maxSourceLength) {
     errors.push(`sourceCode is too large (maximum ${LIMITS.maxSourceLength} characters).`);
-  } else if (sourceCode.split('\n').length > LIMITS.maxLines) {
+  } else if (countLines(sourceCode) > LIMITS.maxLines) {
     errors.push(`sourceCode has too many lines (maximum ${LIMITS.maxLines}).`);
+  } else if (CONTROL_CHARACTERS.test(sourceCode)) {
+    errors.push('sourceCode must not contain control characters (such as a null character).');
   }
   return sourceCode;
 }
@@ -96,4 +120,6 @@ function validateAnalysisRequest(body) {
   return { errors, value: errors.length === 0 ? { filename, sourceCode, settings } : null };
 }
 
-module.exports = { validateAnalysisRequest, getDefaultSettings, LIMITS, SETTING_RULES };
+module.exports = {
+  validateAnalysisRequest, getDefaultSettings, LIMITS, SETTING_RULES, FILENAME_PATTERN, RESERVED_CLASS_NAMES, CONTROL_CHARACTERS,
+};

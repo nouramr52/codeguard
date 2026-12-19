@@ -9,10 +9,43 @@ import { examples } from '../data/examples';
 import { analyzeCode, fetchHealth } from '../services/analysisApi';
 
 const FILENAME_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$]*\.java$/;
-const MAX_UPLOAD_BYTES = 200 * 1024;
+// Same as LIMITS.maxFilenameLength in backend/utils/validation.js
+const MAX_FILENAME_LENGTH = 100;
+// Same limit as LIMITS.maxSourceLength in backend/utils/validation.js (counted in characters, not bytes)
+const MAX_SOURCE_LENGTH = 200000;
+// A UTF-8 character takes at most 4 bytes, so a bigger file can never fit; it is rejected without reading it
+const MAX_UPLOAD_BYTES = MAX_SOURCE_LENGTH * 4;
+// Same as LIMITS.maxLines in backend/utils/validation.js
+const MAX_LINES = 5000;
+// Java keywords, literals and restricted type names cannot be class names. Same list as
+// RESERVED_CLASS_NAMES in backend/utils/validation.js; a backend test checks that both lists are identical.
+const RESERVED_CLASS_NAMES = new Set([
+  'abstract', 'assert', 'boolean', 'break', 'byte', 'case', 'catch', 'char', 'class', 'const', 'continue',
+  'default', 'do', 'double', 'else', 'enum', 'extends', 'final', 'finally', 'float', 'for', 'goto', 'if',
+  'implements', 'import', 'instanceof', 'int', 'interface', 'long', 'native', 'new', 'package', 'private',
+  'protected', 'public', 'return', 'short', 'static', 'strictfp', 'super', 'switch', 'synchronized', 'this',
+  'throw', 'throws', 'transient', 'try', 'void', 'volatile', 'while', 'true', 'false', 'null', '_',
+  'permits', 'record', 'sealed', 'var', 'yield',
+]);
+// Control characters that are never valid in Java source (same pattern as CONTROL_CHARACTERS in the backend)
+const CONTROL_CHARACTERS = /[\u0000-\u0008\u000B\u000E-\u001F\u007F]/;
+const TOO_LONG_MESSAGE = 'The code is longer than 200,000 characters.';
 const exampleGroups = [...new Set(examples.map((example) => example.group))];
 
 const buttonClass = 'inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50';
+
+// A final line break does not start a new line of code (same rule as the backend and the analyzer)
+function countLines(text) {
+  return text === '' ? 0 : text.replace(/\r?\n$/, '').split('\n').length;
+}
+
+/** Returns a message when the code breaks a rule that the backend enforces (size, control characters), otherwise null. */
+function sourceProblem(text) {
+  if (text.length > MAX_SOURCE_LENGTH) return TOO_LONG_MESSAGE;
+  if (countLines(text) > MAX_LINES) return 'The code has more than 5,000 lines.';
+  if (CONTROL_CHARACTERS.test(text)) return 'The code contains control characters that Java does not allow (for example a null character).';
+  return null;
+}
 
 /** Main workspace: editor on the left, summary on the right, issues below. */
 function Analyzer({ settings, workspace, setWorkspace, analysis, setAnalysis }) {
@@ -25,7 +58,8 @@ function Analyzer({ settings, workspace, setWorkspace, analysis, setAnalysis }) 
   const fileInputRef = useRef(null);
 
   const { filename, sourceCode } = workspace;
-  const filenameValid = FILENAME_PATTERN.test(filename);
+  const filenameReserved = FILENAME_PATTERN.test(filename) && RESERVED_CLASS_NAMES.has(filename.slice(0, -'.java'.length));
+  const filenameValid = FILENAME_PATTERN.test(filename) && filename.length <= MAX_FILENAME_LENGTH && !filenameReserved;
   const result = analysis ? analysis.result : null;
 
   // Results become outdated as soon as the code, file name or settings differ from the analyzed version
@@ -83,15 +117,27 @@ function Analyzer({ settings, workspace, setWorkspace, analysis, setAnalysis }) 
     const file = event.target.files[0];
     event.target.value = ''; // allows uploading the same file again
     if (!file) return;
-    if (!file.name.toLowerCase().endsWith('.java')) {
+    // Same rule as FILENAME_PATTERN: the extension must be exactly ".java"
+    if (!file.name.endsWith('.java')) {
       setNotice('Only .java files can be uploaded.');
       return;
     }
     if (file.size > MAX_UPLOAD_BYTES) {
-      setNotice('The file is larger than 200 KB. Please upload a smaller Java file.');
+      setNotice(`The file was not loaded. ${TOO_LONG_MESSAGE}`);
       return;
     }
-    const text = await file.text();
+    let text;
+    try {
+      text = await file.text();
+    } catch {
+      setNotice('The file could not be read. Please try again or choose another file.');
+      return;
+    }
+    const problem = sourceProblem(text);
+    if (problem) {
+      setNotice(`The file was not loaded. ${problem}`);
+      return;
+    }
     setWorkspace({ filename: file.name, sourceCode: text });
     setSelection(null);
     setNotice(null);
@@ -102,14 +148,15 @@ function Analyzer({ settings, workspace, setWorkspace, analysis, setAnalysis }) 
     setAnalysis(null);
     setSelection(null);
     setError(null);
+    setNotice(null);
   }
 
   function selectIssue(issue) {
     setSelection({ issue, time: Date.now() });
   }
 
-  // A final line break does not start a new line of code (same rule as the analyzer)
-  const lineCount = sourceCode === '' ? 0 : sourceCode.replace(/\r?\n$/, '').split('\n').length;
+  const lineCount = countLines(sourceCode);
+  const sourceInvalid = sourceProblem(sourceCode);
   const selectedIssue = selection ? selection.issue : null;
 
   return (
@@ -177,7 +224,7 @@ function Analyzer({ settings, workspace, setWorkspace, analysis, setAnalysis }) 
               <button
                 type="button"
                 onClick={handleAnalyze}
-                disabled={isAnalyzing || !sourceCode.trim() || !filenameValid}
+                disabled={isAnalyzing || !sourceCode.trim() || !filenameValid || Boolean(sourceInvalid)}
                 className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
               >
                 {isAnalyzing ? <Loader2 size={15} className="animate-spin" aria-hidden="true" /> : <Play size={15} aria-hidden="true" />}
@@ -187,7 +234,14 @@ function Analyzer({ settings, workspace, setWorkspace, analysis, setAnalysis }) 
           </div>
           {!filenameValid && (
             <p className="border-b border-slate-200 bg-red-50 px-3 py-1.5 text-xs text-red-700">
-              Enter a valid Java file name, for example Main.java (letters, digits and _ only, ending in .java).
+              {filenameReserved
+                ? `"${filename.slice(0, -'.java'.length)}" is a reserved Java word and cannot be a class name. Choose another file name, for example Main.java.`
+                : 'Enter a valid Java file name, for example Main.java (letters, digits and _ only, ending in .java, at most 100 characters).'}
+            </p>
+          )}
+          {sourceInvalid && (
+            <p className="border-b border-slate-200 bg-red-50 px-3 py-1.5 text-xs text-red-700" role="alert">
+              {sourceInvalid} Correct the code to analyze it.
             </p>
           )}
           {notice && <p className="border-b border-slate-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-900">{notice}</p>}
@@ -198,7 +252,7 @@ function Analyzer({ settings, workspace, setWorkspace, analysis, setAnalysis }) 
               onChange={updateCode}
               issues={result && !isOutdated ? result.issues : []}
               selection={selection}
-              onAnalyzeShortcut={handleAnalyze}
+              onAnalyzeShortcut={sourceInvalid ? undefined : handleAnalyze}
             />
           </div>
 
