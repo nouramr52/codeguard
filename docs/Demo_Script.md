@@ -75,8 +75,8 @@ Replace "[Name]" with the real names.
 
 **Screen:** Rules page, then a terminal with `npm test` output (pre-recorded) or the Test_Results document.
 
-> "Every rule has positive, negative and edge-case tests: 102 JUnit tests for the analyzer and 64 Jest tests for the
-> backend, including end-to-end tests with the real Java analyzer. Clean code and valid code that only looks suspicious
+> "Every rule has positive, negative and edge-case tests: 153 JUnit tests for the analyzer, 96 Jest tests for the
+> backend, including end-to-end tests with the real Java analyzer, and 42 Vitest tests for the interface. Clean code and valid code that only looks suspicious
 > produce zero findings. The Rules page documents every rule and its limitations."
 
 > "Thank you for watching."

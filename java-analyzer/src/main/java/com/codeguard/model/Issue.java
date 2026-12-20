@@ -97,13 +97,20 @@ public class Issue {
 
     // Small fluent setters keep the analyzers short and readable.
 
+    /** Sets the explanation of the problem. */
     public Issue description(String text) { this.description = text; return this; }
+    /** Sets the suggested way to fix the problem. */
     public Issue suggestion(String text) { this.suggestion = text; return this; }
+    /** Sets a corrected code example. */
     public Issue exampleFix(String code) { this.exampleFix = code; return this; }
+    /** Sets the last line of a problem that spans several lines. */
     public Issue endLine(int value) { this.endLine = value; return this; }
+    /** Sets another line that belongs to the finding, for example where an unclosed block starts. */
     public Issue relatedLine(int value) { this.relatedLine = value; return this; }
+    /** Marks the finding as reported by the Java compiler (the default is static analysis). */
     public Issue fromCompiler() { this.source = SOURCE_COMPILER; return this; }
 
+    /** Marks another checklist entry that the same finding also covers. */
     public Issue alsoCovers(String otherRuleId) {
         if (!relatedRules.contains(otherRuleId)) {
             relatedRules.add(otherRuleId);

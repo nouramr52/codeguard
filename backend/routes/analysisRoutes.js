@@ -7,7 +7,7 @@ const express = require('express');
 const { validateAnalysisRequest, getDefaultSettings } = require('../utils/validation');
 const analyzerService = require('../services/analyzerService');
 const { buildAnalysisResponse } = require('../services/scoreService');
-const { categories, rules } = require('../data/rules');
+const { categories, qualityFactors, rules } = require('../data/rules');
 
 // Each analysis starts a Java process, so only a few may run at the same time
 const MAX_PARALLEL_ANALYSES = 3;
@@ -21,7 +21,7 @@ router.get('/health', async (req, res) => {
 });
 
 router.get('/rules', (req, res) => {
-  res.json({ categories, rules, defaultSettings: getDefaultSettings() });
+  res.json({ categories, qualityFactors, rules, defaultSettings: getDefaultSettings() });
 });
 
 router.post('/analyze', async (req, res) => {

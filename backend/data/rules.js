@@ -10,11 +10,21 @@ const categories = [
   { key: 'maintainability', name: 'Code Quality and Maintainability Defects' },
 ];
 
+// McCall quality factors (lecture 4). Each rule is assigned to the factor it mainly protects. The assignment is a
+// design decision of this project; the definitions are the ones of the lecture.
+const qualityFactors = [
+  { key: 'Correctness', definition: 'The extent to which a program fulfills its specification.' },
+  { key: 'Reliability', definition: 'The ability of the program not to fail.' },
+  { key: 'Maintainability', definition: 'The effort required to locate and fix a fault in the program.' },
+  { key: 'Testability', definition: 'The ease of testing the program to ensure that it is error-free and meets its specification.' },
+];
+
 const rules = [
   // ------------------------------------------------------------ Category 1
   {
     id: 'SYN-01',
     categoryKey: 'syntax',
+    qualityFactor: 'Correctness',
     name: 'Missing semicolons or brackets',
     requirement: 'Missing semicolons or brackets (where required).',
     description: 'A statement is missing its terminating semicolon, or a block is missing an opening or closing brace.',
@@ -29,6 +39,7 @@ const rules = [
   {
     id: 'SYN-02',
     categoryKey: 'syntax',
+    qualityFactor: 'Correctness',
     name: 'Unclosed parentheses, brackets or quotation marks',
     requirement: 'Unclosed parentheses, brackets, or quotation marks.',
     description: 'A string, character literal, comment, parenthesis or bracket is opened but never closed, or an expression is incomplete.',
@@ -42,6 +53,7 @@ const rules = [
   {
     id: 'SYN-03',
     categoryKey: 'syntax',
+    qualityFactor: 'Correctness',
     name: 'Invalid variable or function declarations',
     requirement: 'Invalid variable or function declarations.',
     description: 'A declaration does not follow Java syntax, for example a variable without a name, a method without a return type or a duplicate declaration in the same scope.',
@@ -55,6 +67,7 @@ const rules = [
   {
     id: 'CMP-01',
     categoryKey: 'syntax',
+    qualityFactor: 'Correctness',
     name: 'Other compilation errors (supplementary)',
     requirement: 'Supplementary rule, not a separate checklist entry.',
     description: 'Compiler errors that are not covered by a specific checklist entry, for example calling a method that does not exist.',
@@ -70,6 +83,7 @@ const rules = [
   {
     id: 'VAR-01',
     categoryKey: 'variables',
+    qualityFactor: 'Maintainability',
     name: 'Unused variables',
     requirement: 'Unused variables.',
     sharedWith: 'VAR-04',
@@ -84,6 +98,7 @@ const rules = [
   {
     id: 'VAR-02',
     categoryKey: 'variables',
+    qualityFactor: 'Correctness',
     name: 'Undefined variables',
     requirement: 'Undefined variables.',
     description: 'A variable is used without a declaration that is visible at that point.',
@@ -97,6 +112,7 @@ const rules = [
   {
     id: 'VAR-03',
     categoryKey: 'variables',
+    qualityFactor: 'Reliability',
     name: 'Uninitialized variables',
     requirement: 'Uninitialized variables where detectable.',
     description: 'A local variable is read before a value has been assigned on every path.',
@@ -110,6 +126,7 @@ const rules = [
   {
     id: 'VAR-04',
     categoryKey: 'variables',
+    qualityFactor: 'Maintainability',
     name: 'Variable declared but never used',
     requirement: 'Variable declared but never used.',
     sharedWith: 'VAR-01',
@@ -124,6 +141,7 @@ const rules = [
   {
     id: 'VAR-05',
     categoryKey: 'variables',
+    qualityFactor: 'Correctness',
     name: 'Incorrect variable types',
     requirement: 'Incorrect variable types.',
     description: 'A value of one type is assigned or compared where an incompatible type is required.',
@@ -137,6 +155,7 @@ const rules = [
   {
     id: 'VAR-06',
     categoryKey: 'variables',
+    qualityFactor: 'Reliability',
     name: 'Unsafe type conversions',
     requirement: 'Unsafe type conversions.',
     description: 'A numeric value is converted to a narrower type, which can cut off the fractional part or overflow.',
@@ -152,6 +171,7 @@ const rules = [
   {
     id: 'LOG-01',
     categoryKey: 'logic',
+    qualityFactor: 'Correctness',
     name: 'Incorrect conditional expressions',
     requirement: 'Incorrect conditional expressions.',
     description: 'A condition is suspicious: an assignment instead of a comparison, an expression compared with itself, contradictory comparisons, constant comparisons or Strings compared with ==.',
@@ -165,6 +185,7 @@ const rules = [
   {
     id: 'LOG-02',
     categoryKey: 'logic',
+    qualityFactor: 'Maintainability',
     name: 'Dead code',
     requirement: 'Dead code.',
     description: 'Code that can never be executed, for example statements after return or throw, or the body of if (false).',
@@ -178,6 +199,7 @@ const rules = [
   {
     id: 'LOG-03',
     categoryKey: 'logic',
+    qualityFactor: 'Correctness',
     name: 'Empty conditional branches',
     requirement: 'Empty conditional branches.',
     description: 'An if or else block contains no statements, or a semicolon directly after the if condition ends the if statement.',
@@ -191,6 +213,7 @@ const rules = [
   {
     id: 'LOG-04',
     categoryKey: 'logic',
+    qualityFactor: 'Reliability',
     name: 'Infinite loops',
     requirement: 'Infinite loops detectable through static analysis.',
     description: 'A loop whose condition can never become false: while (true) without an exit, or a condition whose variables are never changed in the loop.',
@@ -204,6 +227,7 @@ const rules = [
   {
     id: 'LOG-05',
     categoryKey: 'logic',
+    qualityFactor: 'Correctness',
     name: 'Missing return statements',
     requirement: 'Missing return statements.',
     description: 'A method with a non-void return type can reach its end without returning a value.',
@@ -217,6 +241,7 @@ const rules = [
   {
     id: 'LOG-06',
     categoryKey: 'logic',
+    qualityFactor: 'Correctness',
     name: 'Incorrect loop conditions',
     requirement: 'Incorrect loop conditions.',
     description: 'A for loop whose counter moves away from its limit, whose condition is false from the start, whose counter skips the exit value with !=, or which uses <= with array.length.',
@@ -230,6 +255,7 @@ const rules = [
   {
     id: 'LOG-07',
     categoryKey: 'logic',
+    qualityFactor: 'Reliability',
     name: 'Possible division by zero',
     requirement: 'Possible division by zero.',
     description: 'A division or remainder operation whose divisor is 0 or may still be 0.',
@@ -245,6 +271,7 @@ const rules = [
   {
     id: 'QLT-01',
     categoryKey: 'maintainability',
+    qualityFactor: 'Maintainability',
     name: 'Duplicate code blocks',
     requirement: 'Duplicate code blocks.',
     description: 'The same sequence of statements appears more than once in the file.',
@@ -258,6 +285,7 @@ const rules = [
   {
     id: 'QLT-02',
     categoryKey: 'maintainability',
+    qualityFactor: 'Maintainability',
     name: 'Missing or insufficient comments and documentation',
     requirement: 'Missing or insufficient comments and documentation.',
     description: 'A public class or public method has no Javadoc comment, or its Javadoc has no description.',
@@ -271,6 +299,7 @@ const rules = [
   {
     id: 'QLT-03',
     categoryKey: 'maintainability',
+    qualityFactor: 'Maintainability',
     name: 'Poor naming conventions',
     requirement: 'Poor naming conventions.',
     description: 'Names do not follow Java conventions: PascalCase for classes, camelCase for methods, fields, parameters and local variables, UPPER_SNAKE_CASE for constants.',
@@ -284,6 +313,7 @@ const rules = [
   {
     id: 'QLT-04',
     categoryKey: 'maintainability',
+    qualityFactor: 'Testability',
     name: 'Excessive nested conditions',
     requirement: 'Excessive nested conditions.',
     description: 'Control structures (if, loops, switch, try) are nested deeper than the configured maximum (default 3).',
@@ -297,6 +327,7 @@ const rules = [
   {
     id: 'QLT-05',
     categoryKey: 'maintainability',
+    qualityFactor: 'Maintainability',
     name: 'Functions that are too long',
     requirement: 'Functions that are too long.',
     description: 'A method or constructor has more lines of code than the configured maximum (default 30).',
@@ -310,6 +341,7 @@ const rules = [
   {
     id: 'QLT-06',
     categoryKey: 'maintainability',
+    qualityFactor: 'Maintainability',
     name: 'Too many function parameters',
     requirement: 'Too many function parameters.',
     description: 'A method or constructor has more parameters than the configured maximum (default 5).',
@@ -322,4 +354,4 @@ const rules = [
   },
 ];
 
-module.exports = { categories, rules };
+module.exports = { categories, qualityFactors, rules };

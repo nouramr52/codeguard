@@ -4,12 +4,13 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 
 /**
- * Checks that braces, parentheses and brackets are balanced.
+ * Counts the opening and closing braces of a source file and, when they do not match,
+ * guesses which "{" is probably missing its "}". Parentheses and brackets are paired with a
+ * stack as well, so that a "}" is only matched with the "{" it really closes.
  * It skips comments, string literals, text blocks and character literals,
  * so a "{" inside "a string" or a comment is not counted.
  *
- * It also uses indentation to guess which "{" is missing its "}":
- * a closing brace normally has the same indentation as the line that opened the block.
+ * The guess uses indentation: a closing brace normally has the same indentation as the line that opened the block.
  */
 public class DelimiterScanner {
 
@@ -26,12 +27,12 @@ public class DelimiterScanner {
         }
     }
 
+    private final Deque<OpenDelimiter> stack = new ArrayDeque<>();
+    private boolean inBlockComment;
+    private boolean inTextBlock;
     private int openBraces;
     private int closeBraces;
-    private int openParentheses;
-    private int closeParentheses;
     private int suspiciousBraceLine;
-    private int unexpectedCloserLine;
 
     public DelimiterScanner(String source) {
         scan(source);
@@ -39,54 +40,81 @@ public class DelimiterScanner {
 
     private void scan(String source) {
         String[] lines = source.split("\n", -1);
-        Deque<OpenDelimiter> stack = new ArrayDeque<>();
-        boolean inBlockComment = false;
-        boolean inTextBlock = false;
-
         for (int lineIndex = 0; lineIndex < lines.length; lineIndex++) {
-            String text = lines[lineIndex];
-            int lineNumber = lineIndex + 1;
-            int indentation = indentationOf(text);
-            boolean firstCodeCharacter = true;
-            int i = 0;
-
-            while (i < text.length()) {
-                char current = text.charAt(i);
-                char next = i + 1 < text.length() ? text.charAt(i + 1) : '\0';
-
-                if (inBlockComment) {
-                    if (current == '*' && next == '/') { inBlockComment = false; i += 2; } else { i++; }
-                    continue;
-                }
-                if (inTextBlock) {
-                    if (text.startsWith("\"\"\"", i)) { inTextBlock = false; i += 3; } else { i++; }
-                    continue;
-                }
-                if (current == '/' && next == '/') break;                 // line comment
-                if (current == '/' && next == '*') { inBlockComment = true; i += 2; continue; }
-                if (text.startsWith("\"\"\"", i)) { inTextBlock = true; i += 3; continue; }
-                if (current == '"' || current == '\'') { i = skipLiteral(text, i, current); continue; }
-
-                if (current == '{' || current == '(' || current == '[') {
-                    stack.push(new OpenDelimiter(current, lineNumber, indentation));
-                    if (current == '{') openBraces++;
-                    if (current == '(') openParentheses++;
-                } else if (current == '}' || current == ')' || current == ']') {
-                    if (current == '}') closeBraces++;
-                    if (current == ')') closeParentheses++;
-                    handleCloser(stack, current, lineNumber, indentation, firstCodeCharacter);
-                }
-                if (!Character.isWhitespace(current)) firstCodeCharacter = false;
-                i++;
-            }
+            scanLine(lines[lineIndex], lineIndex + 1);
         }
     }
 
-    private void handleCloser(Deque<OpenDelimiter> stack, char closer, int line, int indentation,
-                              boolean startsLine) {
+    /** Returned by {@link #skipNonCode} when the rest of the line is a comment. */
+    private static final int LINE_COMMENT = -1;
+
+    /** Counts the delimiters of one line; block comments and text blocks may continue on the next line. */
+    private void scanLine(String text, int lineNumber) {
+        int indentation = indentationOf(text);
+        boolean firstCodeCharacter = true;
+        int i = 0;
+
+        while (i < text.length()) {
+            int after = skipNonCode(text, i);
+            if (after == LINE_COMMENT) break;
+            if (after != i) {
+                i = after;
+                continue;
+            }
+            char current = text.charAt(i);
+            handleDelimiter(current, lineNumber, indentation, firstCodeCharacter);
+            if (!Character.isWhitespace(current)) firstCodeCharacter = false;
+            i++;
+        }
+    }
+
+    /**
+     * If the text at index i is inside or starts a comment, a text block, a string or a character literal,
+     * returns the index after it (or LINE_COMMENT for a line comment). Returns i itself for code.
+     */
+    private int skipNonCode(String text, int i) {
+        char current = text.charAt(i);
+        char next = i + 1 < text.length() ? text.charAt(i + 1) : '\0';
+        if (inBlockComment) {
+            if (current == '*' && next == '/') {
+                inBlockComment = false;
+                return i + 2;
+            }
+            return i + 1;
+        }
+        if (inTextBlock) {
+            if (text.startsWith("\"\"\"", i)) {
+                inTextBlock = false;
+                return i + 3;
+            }
+            return i + 1;
+        }
+        if (current == '/' && next == '/') return LINE_COMMENT;
+        if (current == '/' && next == '*') {
+            inBlockComment = true;
+            return i + 2;
+        }
+        if (text.startsWith("\"\"\"", i)) {
+            inTextBlock = true;
+            return i + 3;
+        }
+        if (current == '"' || current == '\'') return skipLiteral(text, i, current);
+        return i;
+    }
+
+    private void handleDelimiter(char current, int lineNumber, int indentation, boolean firstCodeCharacter) {
+        if (current == '{' || current == '(' || current == '[') {
+            stack.push(new OpenDelimiter(current, lineNumber, indentation));
+            if (current == '{') openBraces++;
+        } else if (current == '}' || current == ')' || current == ']') {
+            if (current == '}') closeBraces++;
+            handleCloser(stack, current, indentation, firstCodeCharacter);
+        }
+    }
+
+    private void handleCloser(Deque<OpenDelimiter> stack, char closer, int indentation, boolean startsLine) {
         if (stack.isEmpty()) {
-            if (unexpectedCloserLine == 0) unexpectedCloserLine = line;
-            return;
+            return; // a closer without an opener: counted by extraClosingBraces()
         }
         OpenDelimiter opener = stack.pop();
         // A "}" that starts a line but is indented less than its "{" probably closes an outer block,
@@ -119,15 +147,13 @@ public class DelimiterScanner {
         return count;
     }
 
+    /** Number of "{" that are never closed. */
     public int missingClosingBraces() { return Math.max(0, openBraces - closeBraces); }
+    /** Number of "}" that have no matching "{". */
     public int extraClosingBraces() { return Math.max(0, closeBraces - openBraces); }
-    public int missingClosingParentheses() { return Math.max(0, openParentheses - closeParentheses); }
     public int getOpenBraces() { return openBraces; }
     public int getCloseBraces() { return closeBraces; }
 
     /** Line of a "{" that is probably never closed, or 0 when indentation gives no hint. */
     public int getSuspiciousBraceLine() { return suspiciousBraceLine; }
-
-    /** Line of the first closing delimiter that has no opening partner, or 0. */
-    public int getUnexpectedCloserLine() { return unexpectedCloserLine; }
 }

@@ -11,11 +11,13 @@ import javax.tools.JavaFileObject;
 import javax.tools.SimpleJavaFileObject;
 import javax.tools.ToolProvider;
 import java.io.IOException;
+import java.io.StringWriter;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -47,7 +49,14 @@ public class CompilerAnalyzer {
     private static final Pattern CONVERSION = Pattern.compile("incompatible types: (.+) cannot be converted to (.+)");
     private static final Pattern UNINITIALIZED = Pattern.compile("variable (\\w+) might not have been initialized");
 
+    /** javac reports this when "import static" names a class it cannot find (usually an external library). */
+    private static final String STATIC_IMPORT_UNAVAILABLE = "compiler.err.static.imp.only.classes.and.interfaces";
+    private static final Pattern STATIC_IMPORT = Pattern.compile("import\\s+static\\s+[\\w.]*\\.(\\w+|\\*)\\s*;");
+
     private final List<CompilerDiagnostic> errors = new ArrayList<>();
+    private final Set<String> unavailableStaticMembers = new HashSet<>();
+    private boolean unavailableStaticWildcard;
+    private boolean externalTypeSeen;
     private boolean compilerAvailable = true;
 
     /**
@@ -90,33 +99,71 @@ public class CompilerAnalyzer {
 
     private void runCompiler(JavaCompiler compiler, List<String> options, String sourceCode, String className) {
         DiagnosticCollector<JavaFileObject> collector = new DiagnosticCollector<>();
-        JavaFileObject sourceFile = new SimpleJavaFileObject(
-                URI.create("string:///" + className + ".java"), JavaFileObject.Kind.SOURCE) {
+        JavaFileObject sourceFile = inMemorySource(sourceCode, className);
+
+        // Whatever javac prints about its own failures is collected here instead of flooding the error output
+        StringWriter compilerOutput = new StringWriter();
+        JavaCompiler.CompilationTask task = compiler.getTask(compilerOutput, null, collector, options, null, List.of(sourceFile));
+        try {
+            if (task instanceof com.sun.source.util.JavacTask) {
+                // analyze() parses and checks the code without writing any .class files
+                ((com.sun.source.util.JavacTask) task).analyze();
+            } else {
+                task.call();
+            }
+        } catch (IOException e) {
+            System.err.println("Compiler analysis failed: " + e.getMessage());
+        } catch (RuntimeException | StackOverflowError e) {
+            // The compiler itself crashed, for example on 3,000 nested parentheses or on a module declaration.
+            // This is reported as one file-level finding; the rest of the analysis still runs.
+            System.err.println("The Java compiler stopped with " + e);
+            errors.add(failureDiagnostic(e));
+        }
+
+        collectErrors(collector);
+    }
+
+    private static JavaFileObject inMemorySource(String sourceCode, String className) {
+        return new SimpleJavaFileObject(URI.create("string:///" + className + ".java"), JavaFileObject.Kind.SOURCE) {
             @Override
             public CharSequence getCharContent(boolean ignoreEncodingErrors) {
                 return sourceCode;
             }
         };
+    }
 
-        JavaCompiler.CompilationTask task = compiler.getTask(null, null, collector, options, null, List.of(sourceFile));
-        if (task instanceof com.sun.source.util.JavacTask) {
-            try {
-                // analyze() parses and checks the code without writing any .class files
-                ((com.sun.source.util.JavacTask) task).analyze();
-            } catch (IOException e) {
-                System.err.println("Compiler analysis failed: " + e.getMessage());
-            }
-        } else {
-            task.call();
-        }
-
+    /** Keeps only the errors (not the warnings) and sorts them by position. */
+    private void collectErrors(DiagnosticCollector<JavaFileObject> collector) {
         for (Diagnostic<? extends JavaFileObject> diagnostic : collector.getDiagnostics()) {
             if (diagnostic.getKind() == Diagnostic.Kind.ERROR) {
                 errors.add(new CompilerDiagnostic(diagnostic.getCode(), diagnostic.getMessage(Locale.ENGLISH),
-                        (int) diagnostic.getLineNumber(), (int) diagnostic.getColumnNumber()));
+                        positionOrFileStart(diagnostic.getLineNumber()), positionOrFileStart(diagnostic.getColumnNumber())));
             }
         }
         errors.sort(Comparator.comparingInt(CompilerDiagnostic::getLine).thenComparingInt(CompilerDiagnostic::getColumn));
+    }
+
+    /** javac uses Diagnostic.NOPOS (-1) for an error without a position; such an error belongs to the file as a whole. */
+    static int positionOrFileStart(long position) {
+        return position < 1 ? 1 : Math.toIntExact(Math.min(position, Integer.MAX_VALUE));
+    }
+
+    /** Describes a crash of the compiler itself as a file-level error, so it can be shown like any other finding. */
+    static CompilerDiagnostic failureDiagnostic(Throwable failure) {
+        String message = isStackOverflow(failure)
+                ? "The code is nested too deeply for the Java compiler to process it"
+                : "The Java compiler could not process this code and stopped with an internal error ("
+                        + failure.getClass().getSimpleName() + "). Compiler-based checks were skipped for this file";
+        return new CompilerDiagnostic("codeguard.compiler.failure", message, 1, 1);
+    }
+
+    /** javac usually wraps a StackOverflowError in an IllegalStateException, so the whole cause chain is checked. */
+    private static boolean isStackOverflow(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof StackOverflowError) return true;
+            if (cause.getCause() == cause) break;
+        }
+        return false;
     }
 
     public static boolean isSyntaxError(String code) {
@@ -148,6 +195,7 @@ public class CompilerAnalyzer {
      */
     public List<Issue> mapSemanticErrors(String[] sourceLines, AnalysisResult result) {
         List<Issue> issues = new ArrayList<>();
+        collectExternalReferences(sourceLines);
         for (CompilerDiagnostic error : getSemanticErrors()) {
             Issue issue = mapSemanticError(error, sourceLines, result);
             if (issue != null) {
@@ -164,11 +212,17 @@ public class CompilerAnalyzer {
         int column = error.getColumn();
 
         if (code.startsWith("compiler.err.cant.resolve")) {
-            return mapUnresolvedSymbol(error, result);
+            return mapUnresolvedSymbol(error, result, sourceLines);
         }
         if (code.equals("compiler.err.doesnt.exist")) {
             result.addWarning("Line " + line + ": " + message + ". External libraries are not available to CodeGuard, "
                     + "so code that depends on them could not be fully checked. This is not counted as a defect.");
+            return null;
+        }
+        if (code.equals(STATIC_IMPORT_UNAVAILABLE)) {
+            result.addWarning("Line " + line + ": the class of this static import is not available. External libraries "
+                    + "are not available to CodeGuard, so code that uses the imported members could not be fully checked. "
+                    + "This is not counted as a defect.");
             return null;
         }
         if (code.equals("compiler.err.prob.found.req")) {
@@ -180,42 +234,114 @@ public class CompilerAnalyzer {
                     .suggestion("Make sure both operands have compatible types, or convert one of them explicitly "
                             + "(for example with Integer.parseInt or String.valueOf).");
         }
-        if (code.equals("compiler.err.var.might.not.have.been.initialized")
-                || code.equals("compiler.err.var.not.initialized.in.default.constructor")) {
-            Matcher matcher = UNINITIALIZED.matcher(message);
-            String name = matcher.find() ? matcher.group(1) : "the variable";
-            return new Issue("VAR-03", "Uninitialized variable '" + name + "'", Issue.HIGH, Issue.DEFINITE, line, column)
-                    .description("The value of '" + name + "' is read on line " + line
-                            + " before it has been given a value on every possible path.")
-                    .suggestion("Assign an initial value when declaring '" + name
-                            + "', or make sure every branch assigns it before it is used.");
-        }
-        if (code.equals("compiler.err.missing.ret.stmt")) {
-            return new Issue("LOG-05", "Missing return statement", Issue.HIGH, Issue.DEFINITE, line, column)
-                    .description("The method ending on line " + line
-                            + " declares a return type but can reach its end without returning a value.")
-                    .suggestion("Add a return statement that returns a value of the declared type on every path, "
-                            + "or change the return type to void if no value is needed.");
-        }
-        if (code.equals("compiler.err.unreachable.stmt")) {
-            return new Issue("LOG-02", "Unreachable statement", Issue.HIGH, Issue.DEFINITE, line, column)
-                    .description("The statement on line " + line + " can never be executed because the code before it "
-                            + "always leaves the block (return, throw, break, continue or an endless loop).")
-                    .suggestion("Remove the unreachable statement or move it before the statement that exits the block.");
-        }
-        if (code.equals("compiler.err.already.defined")) {
-            return new Issue("SYN-03", "Duplicate declaration", Issue.HIGH, Issue.DEFINITE, line, column)
-                    .description("The compiler reports: " + message + ". A name can only be declared once in the same scope.")
-                    .suggestion("Rename one of the declarations or reuse the existing variable instead of declaring it again.");
-        }
+        return mapFlowOrScopeError(error);
+    }
 
-        return new Issue("CMP-01", "Compilation error", Issue.HIGH, Issue.DEFINITE, line, column)
-                .description("The compiler reports: " + message + ".")
+    /** Uninitialized variables, missing returns, unreachable code and duplicate names; anything else is CMP-01. */
+    private Issue mapFlowOrScopeError(CompilerDiagnostic error) {
+        switch (error.getCode()) {
+            case "compiler.err.var.might.not.have.been.initialized":
+            case "compiler.err.var.not.initialized.in.default.constructor":
+                return uninitializedVariableIssue(error);
+            case "compiler.err.missing.ret.stmt":
+                return missingReturnIssue(error);
+            case "compiler.err.unreachable.stmt":
+                return unreachableStatementIssue(error);
+            case "compiler.err.already.defined":
+                return duplicateDeclarationIssue(error);
+            default:
+                return genericCompilerIssue(error);
+        }
+    }
+
+    private Issue uninitializedVariableIssue(CompilerDiagnostic error) {
+        Matcher matcher = UNINITIALIZED.matcher(error.getShortMessage());
+        String name = matcher.find() ? matcher.group(1) : "the variable";
+        int line = error.getLine();
+        return new Issue("VAR-03", "Uninitialized variable '" + name + "'", Issue.HIGH, Issue.DEFINITE, line, error.getColumn())
+                .description("The value of '" + name + "' is read on line " + line
+                        + " before it has been given a value on every possible path.")
+                .suggestion("Assign an initial value when declaring '" + name
+                        + "', or make sure every branch assigns it before it is used.");
+    }
+
+    private Issue missingReturnIssue(CompilerDiagnostic error) {
+        return new Issue("LOG-05", "Missing return statement", Issue.HIGH, Issue.DEFINITE, error.getLine(), error.getColumn())
+                .description("The method ending on line " + error.getLine()
+                        + " declares a return type but can reach its end without returning a value.")
+                .suggestion("Add a return statement that returns a value of the declared type on every path, "
+                        + "or change the return type to void if no value is needed.");
+    }
+
+    private Issue unreachableStatementIssue(CompilerDiagnostic error) {
+        return new Issue("LOG-02", "Unreachable statement", Issue.HIGH, Issue.DEFINITE, error.getLine(), error.getColumn())
+                .description("The statement on line " + error.getLine() + " can never be executed because the code before it "
+                        + "always leaves the block (return, throw, break, continue or an endless loop).")
+                .suggestion("Remove the unreachable statement or move it before the statement that exits the block.");
+    }
+
+    private Issue duplicateDeclarationIssue(CompilerDiagnostic error) {
+        return new Issue("SYN-03", "Duplicate declaration", Issue.HIGH, Issue.DEFINITE, error.getLine(), error.getColumn())
+                .description("The compiler reports: " + error.getShortMessage()
+                        + ". A name can only be declared once in the same scope.")
+                .suggestion("Rename one of the declarations or reuse the existing variable instead of declaring it again.");
+    }
+
+    private Issue genericCompilerIssue(CompilerDiagnostic error) {
+        return new Issue("CMP-01", "Compilation error", Issue.HIGH, Issue.DEFINITE, error.getLine(), error.getColumn())
+                .description("The compiler reports: " + error.getShortMessage() + ".")
                 .suggestion("Fix this compilation error; the program cannot run until the whole file compiles.");
     }
 
-    private Issue mapUnresolvedSymbol(CompilerDiagnostic error, AnalysisResult result) {
-        // The full message contains a line such as "symbol:   variable total"
+    /** Remembers which statically imported names (or all names, for "import static x.Y.*") are not available. */
+    private void collectExternalReferences(String[] sourceLines) {
+        unavailableStaticMembers.clear();
+        unavailableStaticWildcard = false;
+        externalTypeSeen = false;
+        for (CompilerDiagnostic error : getSemanticErrors()) {
+            if (isMissingType(error)) externalTypeSeen = true;
+            // "import static x.Y.member;" gives the first code, "import static x.Y.*;" reports a missing package
+            if (!error.getCode().equals(STATIC_IMPORT_UNAVAILABLE) && !error.getCode().equals("compiler.err.doesnt.exist")) continue;
+            int line = error.getLine();
+            if (line < 1 || line > sourceLines.length) continue;
+            Matcher matcher = STATIC_IMPORT.matcher(sourceLines[line - 1]);
+            if (!matcher.find()) continue;
+            if (matcher.group(1).equals("*")) {
+                unavailableStaticWildcard = true;
+            } else {
+                unavailableStaticMembers.add(matcher.group(1));
+            }
+        }
+    }
+
+    /** A package or class that the compiler cannot find, usually from an external library or another file. */
+    private static boolean isMissingType(CompilerDiagnostic error) {
+        if (error.getCode().equals("compiler.err.doesnt.exist") || error.getCode().equals(STATIC_IMPORT_UNAVAILABLE)) {
+            return true;
+        }
+        if (!error.getCode().startsWith("compiler.err.cant.resolve")) return false;
+        String kind = symbolOf(error)[0];
+        return kind.equals("class") || kind.equals("package");
+    }
+
+    /** True for an enum constant written as a case label, for example "case ACTIVE:" or "case A, B ->". */
+    private static boolean isCaseLabel(String[] sourceLines, int line, String name) {
+        if (line < 1 || line > sourceLines.length) return false;
+        return Pattern.compile("\\bcase\\s+(?:[\\w$.]+\\s*,\\s*)*" + Pattern.quote(name) + "\\b").matcher(sourceLines[line - 1]).find();
+    }
+
+    private boolean isUnavailableStaticMember(String symbolName) {
+        return unavailableStaticWildcard || unavailableStaticMembers.contains(memberName(symbolName));
+    }
+
+    /** "assertEquals(int,int)" becomes "assertEquals". */
+    private static String memberName(String symbolName) {
+        int parenthesis = symbolName.indexOf('(');
+        return parenthesis < 0 ? symbolName : symbolName.substring(0, parenthesis);
+    }
+
+    /** Reads {kind, name} from the "symbol:   variable total" line of the compiler message. */
+    private static String[] symbolOf(CompilerDiagnostic error) {
         String kind = "";
         String name = "";
         for (String detail : error.getMessage().split("\n")) {
@@ -226,7 +352,46 @@ public class CompilerAnalyzer {
                 name = parts.length > 1 ? parts[1] : "";
             }
         }
+        return new String[] {kind, name};
+    }
+
+    private static Issue undefinedVariableIssue(String name, int line, int column) {
+        return new Issue("VAR-02", "Undefined variable '" + name + "'", Issue.HIGH, Issue.DEFINITE, line, column)
+                .description("'" + name + "' is used on line " + line
+                        + ", but no variable with this name is declared in the current scope.")
+                .suggestion("Declare '" + name + "' before using it, or check the spelling. "
+                        + "A variable declared inside a block { } is not visible outside that block.")
+                .exampleFix("int " + name + " = 0; // declare it before the first use");
+    }
+
+    /**
+     * A warning text when the unresolved name comes from something CodeGuard does not have: a method or constant of a
+     * static import of an unavailable library, or the constant of an enum in a case label. Otherwise null.
+     */
+    private String externalDependencyWarning(String kind, String name, int line, String[] sourceLines) {
+        if ((kind.equals("method") || kind.equals("variable")) && isUnavailableStaticMember(name)) {
+            return "Line " + line + ": '" + memberName(name) + "' comes from a static import of a library that is "
+                    + "not available to CodeGuard, so it could not be checked. This is not counted as a defect.";
+        }
+        if (kind.equals("variable") && externalTypeSeen && isCaseLabel(sourceLines, line, name)) {
+            return "Line " + line + ": '" + name + "' is a case label of a switch on a type that is not available to "
+                    + "CodeGuard (probably an enum from a library or another file), so it could not be checked. "
+                    + "This is not counted as a defect.";
+        }
+        return null;
+    }
+
+    private Issue mapUnresolvedSymbol(CompilerDiagnostic error, AnalysisResult result, String[] sourceLines) {
+        String[] symbol = symbolOf(error);
+        String kind = symbol[0];
+        String name = symbol[1];
         int line = error.getLine();
+
+        String externalWarning = externalDependencyWarning(kind, name, line, sourceLines);
+        if (externalWarning != null) {
+            result.addWarning(externalWarning);
+            return null;
+        }
 
         // "StringUtils.isEmpty(x)" with a missing library is reported as "variable StringUtils".
         // PascalCase names are class names by convention, so treat them as an unresolved type.
@@ -234,12 +399,7 @@ public class CompilerAnalyzer {
             kind = "class";
         }
         if (kind.equals("variable")) {
-            return new Issue("VAR-02", "Undefined variable '" + name + "'", Issue.HIGH, Issue.DEFINITE, line, error.getColumn())
-                    .description("'" + name + "' is used on line " + line
-                            + ", but no variable with this name is declared in the current scope.")
-                    .suggestion("Declare '" + name + "' before using it, or check the spelling. "
-                            + "A variable declared inside a block { } is not visible outside that block.")
-                    .exampleFix("int " + name + " = 0; // declare it before the first use");
+            return undefinedVariableIssue(name, line, error.getColumn());
         }
         if (kind.equals("class") || kind.equals("package")) {
             result.addWarning("Line " + line + ": unresolved type '" + name + "'. It is not declared in this file or in the "

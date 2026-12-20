@@ -58,6 +58,11 @@ function IssueDetails({ issue, analyzedSource }) {
             {formatLocation(issue)}{issue.relatedLine ? ` · related: line ${issue.relatedLine}` : ''}
           </dd>
           <dt className="text-slate-500">Confidence</dt><dd className="text-slate-800">{issue.confidence}</dd>
+          {issue.qualityFactor && (
+            <>
+              <dt className="text-slate-500">Quality factor</dt><dd className="text-slate-800">{issue.qualityFactor}</dd>
+            </>
+          )}
           <dt className="text-slate-500">Detected by</dt><dd className="text-slate-800">{issue.source}</dd>
         </dl>
       </div>

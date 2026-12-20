@@ -51,6 +51,8 @@ describe('GET /api/rules', () => {
       }));
     }
     expect(response.body.defaultSettings.maxParameters).toBe(5);
+    expect(response.body.qualityFactors.map((factor) => factor.key)).toEqual(['Correctness', 'Reliability', 'Maintainability', 'Testability']);
+    for (const rule of response.body.rules) expect(typeof rule.qualityFactor).toBe('string');
   });
 });
 
@@ -70,6 +72,10 @@ describe('POST /api/analyze', () => {
       qualityLevel: 'Excellent',
       severityCounts: { critical: 0, high: 0, medium: 1, low: 0 },
       categoryCounts: { syntax: 0, variables: 0, logic: 1, maintainability: 0 },
+      factorCounts: { Correctness: 1, Reliability: 0, Maintainability: 0, Testability: 0 },
+      metrics: { linesOfCode: 8, defectsPerKloc: 125, weightedDefectsPerKloc: 500 },
+      methodCount: 0,
+      methodMetrics: [],
       warnings: [],
     }));
     expect(response.body.issues[0].ruleId).toBe('LOG-03');

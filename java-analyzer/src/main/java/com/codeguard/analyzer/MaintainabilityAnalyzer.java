@@ -3,6 +3,7 @@ package com.codeguard.analyzer;
 import com.codeguard.model.AnalysisSettings;
 import com.codeguard.model.Issue;
 import com.codeguard.util.AstUtils;
+import com.codeguard.util.CodeMetrics;
 import com.github.javaparser.JavaToken;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.Node;
@@ -52,6 +53,7 @@ public class MaintainabilityAnalyzer {
         this.settings = settings;
     }
 
+    /** Runs the maintainability rules QLT-01 to QLT-06 on the syntax tree of one file. */
     public List<Issue> analyze(CompilationUnit unit) {
         List<Issue> issues = new ArrayList<>();
         checkDuplicateCode(unit, issues);
@@ -95,44 +97,61 @@ public class MaintainabilityAnalyzer {
             if (entry.getStatements().size() >= minimum) lists.add(new StatementList(entry.getStatements()));
         }
 
-        Set<Statement> alreadyReported = new HashSet<>();
+        DuplicateSearch search = new DuplicateSearch(lists, minimum, issues);
         for (int b = 0; b < lists.size(); b++) {
             StatementList second = lists.get(b);
             for (int j = 0; j + minimum <= second.statements.size(); j++) {
-                if (alreadyReported.contains(second.statements.get(j))) continue;
-                findEarlierCopy(lists, b, j, minimum, issues, alreadyReported);
+                if (search.isReported(second.statements.get(j))) continue;
+                search.findEarlierCopy(b, j);
             }
         }
     }
 
-    /** Looks for an earlier copy of the run that starts at statement j of list b. */
-    private void findEarlierCopy(List<StatementList> lists, int b, int j, int minimum,
-                                 List<Issue> issues, Set<Statement> alreadyReported) {
-        StatementList second = lists.get(b);
-        for (int a = 0; a <= b; a++) {
-            StatementList first = lists.get(a);
-            for (int i = 0; i + minimum <= first.statements.size(); i++) {
-                if (a == b && i + minimum > j) break;   // the copies must not overlap
-                int length = matchingLength(first, i, second, j, a == b);
-                if (length < minimum) continue;
-                if (!isMeaningful(second.statements.subList(j, j + length))) continue;
-                if (isNested(first.statements.get(i), second.statements.get(j))) continue;
+    /** The state of one search for repeated runs of statements. */
+    private final class DuplicateSearch {
+        private final List<StatementList> lists;
+        private final int minimum;
+        private final List<Issue> issues;
+        private final Set<Statement> alreadyReported = new HashSet<>();
 
-                Statement firstStart = first.statements.get(i);
-                Statement firstEnd = first.statements.get(i + length - 1);
-                Statement secondStart = second.statements.get(j);
-                Statement secondEnd = second.statements.get(j + length - 1);
-                for (int k = j; k < j + length; k++) alreadyReported.add(second.statements.get(k));
+        DuplicateSearch(List<StatementList> lists, int minimum, List<Issue> issues) {
+            this.lists = lists;
+            this.minimum = minimum;
+            this.issues = issues;
+        }
 
-                issues.add(new Issue("QLT-01", "Duplicate code block", Issue.LOW, Issue.DEFINITE,
-                        AstUtils.line(secondStart), AstUtils.column(secondStart))
-                        .endLine(AstUtils.endLine(secondEnd))
-                        .relatedLine(AstUtils.line(firstStart))
-                        .description("Lines " + AstUtils.line(secondStart) + "-" + AstUtils.endLine(secondEnd)
-                                + " contain the same " + length + " statements as lines " + AstUtils.line(firstStart)
-                                + "-" + AstUtils.endLine(firstEnd) + " (ignoring formatting and comments).")
-                        .suggestion("Extract the repeated statements into a separate method and call it from both places."));
-                return;
+        boolean isReported(Statement statement) {
+            return alreadyReported.contains(statement);
+        }
+
+        /** Looks for an earlier copy of the run that starts at statement j of list b. */
+        void findEarlierCopy(int b, int j) {
+            StatementList second = lists.get(b);
+            for (int a = 0; a <= b; a++) {
+                StatementList first = lists.get(a);
+                for (int i = 0; i + minimum <= first.statements.size(); i++) {
+                    if (a == b && i + minimum > j) break;   // the copies must not overlap
+                    int length = matchingLength(first, i, second, j, a == b);
+                    if (length < minimum) continue;
+                    if (!isMeaningful(second.statements.subList(j, j + length))) continue;
+                    if (isNested(first.statements.get(i), second.statements.get(j))) continue;
+
+                    Statement firstStart = first.statements.get(i);
+                    Statement firstEnd = first.statements.get(i + length - 1);
+                    Statement secondStart = second.statements.get(j);
+                    Statement secondEnd = second.statements.get(j + length - 1);
+                    for (int k = j; k < j + length; k++) alreadyReported.add(second.statements.get(k));
+
+                    issues.add(new Issue("QLT-01", "Duplicate code block", Issue.LOW, Issue.DEFINITE,
+                            AstUtils.line(secondStart), AstUtils.column(secondStart))
+                            .endLine(AstUtils.endLine(secondEnd))
+                            .relatedLine(AstUtils.line(firstStart))
+                            .description("Lines " + AstUtils.line(secondStart) + "-" + AstUtils.endLine(secondEnd)
+                                    + " contain the same " + length + " statements as lines " + AstUtils.line(firstStart)
+                                    + "-" + AstUtils.endLine(firstEnd) + " (ignoring formatting and comments).")
+                            .suggestion("Extract the repeated statements into a separate method and call it from both places."));
+                    return;
+                }
             }
         }
     }
@@ -236,36 +255,48 @@ public class MaintainabilityAnalyzer {
     // ================================================================ QLT-03 naming
 
     private void checkNaming(CompilationUnit unit, List<Issue> issues) {
+        checkTypeAndMethodNames(unit, issues);
+        checkFieldNames(unit, issues);
+        checkVariableNames(unit, issues);
+    }
+
+    private void checkTypeAndMethodNames(CompilationUnit unit, List<Issue> issues) {
         for (TypeDeclaration<?> type : unit.findAll(TypeDeclaration.class)) {
             String name = type.getNameAsString();
             if (!PASCAL_CASE.matcher(name).matches()) {
-                addNamingIssue(issues, type, "class", name, "PascalCase", toPascalCase(name));
+                addNamingIssue(issues, type, "class", name, Convention.PASCAL_CASE);
             }
         }
         for (MethodDeclaration method : unit.findAll(MethodDeclaration.class)) {
             String name = method.getNameAsString();
             // Overridden methods must keep the name of the parent method
             if (!method.isAnnotationPresent("Override") && !CAMEL_CASE.matcher(name).matches()) {
-                addNamingIssue(issues, method, "method", name, "camelCase", toCamelCase(name));
+                addNamingIssue(issues, method, "method", name, Convention.CAMEL_CASE);
             }
         }
+    }
+
+    private void checkFieldNames(CompilationUnit unit, List<Issue> issues) {
         for (FieldDeclaration field : unit.findAll(FieldDeclaration.class)) {
             boolean constant = field.isStatic() && field.isFinal();
             for (VariableDeclarator variable : field.getVariables()) {
                 String name = variable.getNameAsString();
                 if (constant && !UPPER_SNAKE_CASE.matcher(name).matches() && !isAllowedConstantName(name)) {
-                    addNamingIssue(issues, variable, "constant", name, "UPPER_SNAKE_CASE", toUpperSnakeCase(name));
+                    addNamingIssue(issues, variable, "constant", name, Convention.UPPER_SNAKE_CASE);
                 } else if (!constant && !CAMEL_CASE.matcher(name).matches()) {
-                    addNamingIssue(issues, variable, "field", name, "camelCase", toCamelCase(name));
+                    addNamingIssue(issues, variable, "field", name, Convention.CAMEL_CASE);
                 }
             }
         }
         for (EnumConstantDeclaration constant : unit.findAll(EnumConstantDeclaration.class)) {
             String name = constant.getNameAsString();
             if (!UPPER_SNAKE_CASE.matcher(name).matches()) {
-                addNamingIssue(issues, constant, "enum constant", name, "UPPER_SNAKE_CASE", toUpperSnakeCase(name));
+                addNamingIssue(issues, constant, "enum constant", name, Convention.UPPER_SNAKE_CASE);
             }
         }
+    }
+
+    private void checkVariableNames(CompilationUnit unit, List<Issue> issues) {
         for (VariableDeclarationExpr declaration : unit.findAll(VariableDeclarationExpr.class)) {
             boolean finalLocal = declaration.isFinal();
             for (VariableDeclarator variable : declaration.getVariables()) {
@@ -274,14 +305,14 @@ public class MaintainabilityAnalyzer {
                 boolean valid = CAMEL_CASE.matcher(name).matches()
                         || (finalLocal && UPPER_SNAKE_CASE.matcher(name).matches()) || name.equals("_");
                 if (!valid) {
-                    addNamingIssue(issues, variable, "local variable", name, "camelCase", toCamelCase(name));
+                    addNamingIssue(issues, variable, "local variable", name, Convention.CAMEL_CASE);
                 }
             }
         }
         for (Parameter parameter : unit.findAll(Parameter.class)) {
             String name = parameter.getNameAsString();
             if (!CAMEL_CASE.matcher(name).matches() && !name.equals("_")) {
-                addNamingIssue(issues, parameter, "parameter", name, "camelCase", toCamelCase(name));
+                addNamingIssue(issues, parameter, "parameter", name, Convention.CAMEL_CASE);
             }
         }
     }
@@ -290,11 +321,30 @@ public class MaintainabilityAnalyzer {
         return name.equals("serialVersionUID") || name.equals("log") || name.equals("logger");
     }
 
-    private void addNamingIssue(List<Issue> issues, Node node, String kind, String name, String convention,
-                                String suggestedName) {
+    /** The three naming conventions of the rule, with the text used in messages and the conversion of a name. */
+    private enum Convention {
+        PASCAL_CASE("PascalCase"), CAMEL_CASE("camelCase"), UPPER_SNAKE_CASE("UPPER_SNAKE_CASE");
+
+        private final String label;
+
+        Convention(String label) {
+            this.label = label;
+        }
+
+        String convert(String name) {
+            switch (this) {
+                case PASCAL_CASE: return toPascalCase(name);
+                case CAMEL_CASE: return toCamelCase(name);
+                default: return toUpperSnakeCase(name);
+            }
+        }
+    }
+
+    private void addNamingIssue(List<Issue> issues, Node node, String kind, String name, Convention convention) {
+        String suggestedName = convention.convert(name);
         issues.add(new Issue("QLT-03", "Poor naming convention", Issue.LOW, Issue.DEFINITE,
                 AstUtils.line(node), AstUtils.column(node))
-                .description("The " + kind + " name '" + name + "' does not follow the Java " + convention
+                .description("The " + kind + " name '" + name + "' does not follow the Java " + convention.label
                         + " convention for " + kind + " names.")
                 .suggestion("Rename '" + name + "' to '" + suggestedName + "'.")
                 .exampleFix(suggestedName));
@@ -342,17 +392,9 @@ public class MaintainabilityAnalyzer {
 
     /** Finds the deepest nested control structure (if, loops, switch, try) in a method. */
     private void checkNesting(CallableDeclaration<?> callable, List<Issue> issues) {
-        Node deepest = null;
-        int maxDepth = 0;
-        for (Node node : callable.findAll(Node.class)) {
-            if (!isNestingStructure(node) || isElseIf(node)) continue;
-            if (node.findAncestor(CallableDeclaration.class).orElse(null) != callable) continue;
-            int depth = nestingDepth(node);
-            if (depth > maxDepth) {
-                maxDepth = depth;
-                deepest = node;
-            }
-        }
+        CodeMetrics.Nesting nesting = CodeMetrics.deepestNesting(callable);
+        int maxDepth = nesting.depth();
+        Node deepest = nesting.node();
         if (maxDepth <= settings.getMaxNestingDepth() || deepest == null) return;
 
         String name = callable.getNameAsString();
@@ -364,33 +406,6 @@ public class MaintainabilityAnalyzer {
                         + "or moving the inner logic into a separate helper method."));
     }
 
-    /** The structure itself plus every enclosing structure up to the method counts as one level. */
-    private int nestingDepth(Node node) {
-        int depth = 0;
-        Node current = node;
-        while (current != null && !(current instanceof CallableDeclaration)) {
-            if (isNestingStructure(current) && !isElseIf(current)) depth++;
-            current = current.getParentNode().orElse(null);
-        }
-        return depth;
-    }
-
-    private boolean isNestingStructure(Node node) {
-        return node instanceof IfStmt || node instanceof com.github.javaparser.ast.stmt.ForStmt
-                || node instanceof com.github.javaparser.ast.stmt.ForEachStmt
-                || node instanceof com.github.javaparser.ast.stmt.WhileStmt
-                || node instanceof com.github.javaparser.ast.stmt.DoStmt
-                || node instanceof com.github.javaparser.ast.stmt.SwitchStmt
-                || node instanceof com.github.javaparser.ast.stmt.TryStmt;
-    }
-
-    /** "else if" continues the same decision, so it does not add a nesting level. */
-    private boolean isElseIf(Node node) {
-        if (!(node instanceof IfStmt)) return false;
-        Node parent = node.getParentNode().orElse(null);
-        return parent instanceof IfStmt && ((IfStmt) parent).getElseStmt().map(e -> e == node).orElse(false);
-    }
-
     // ================================================================ QLT-05 method length
 
     /**
@@ -398,7 +413,7 @@ public class MaintainabilityAnalyzer {
      * comments are not counted, because every token is checked for being code.
      */
     private void checkMethodLength(CallableDeclaration<?> callable, List<Issue> issues) {
-        int length = countCodeLines(callable);
+        int length = CodeMetrics.countCodeLines(callable);
         if (length <= settings.getMaxMethodLines()) return;
         String kind = callable instanceof ConstructorDeclaration ? "constructor" : "method";
         issues.add(new Issue("QLT-05", "Method too long", Issue.LOW, Issue.DEFINITE,
@@ -408,18 +423,6 @@ public class MaintainabilityAnalyzer {
                         + " lines of code (the configured maximum is " + settings.getMaxMethodLines()
                         + "; blank and comment-only lines are not counted).")
                 .suggestion("Split the " + kind + " into smaller methods that each do one clearly named task."));
-    }
-
-    static int countCodeLines(Node node) {
-        Set<Integer> codeLines = new HashSet<>();
-        node.getTokenRange().ifPresent(tokens -> {
-            for (JavaToken token : tokens) {
-                if (!token.getCategory().isWhitespaceOrComment()) {
-                    token.getRange().ifPresent(range -> codeLines.add(range.begin.line));
-                }
-            }
-        });
-        return codeLines.size();
     }
 
     // ================================================================ QLT-06 parameters

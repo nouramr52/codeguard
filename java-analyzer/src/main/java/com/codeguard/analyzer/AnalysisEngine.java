@@ -27,11 +27,15 @@ import java.util.regex.Pattern;
  */
 public class AnalysisEngine {
 
+    /** How many of the most complex methods the result lists. */
+    private static final int REPORTED_METHODS = 10;
+
     private static final Pattern PUBLIC_TYPE =
             Pattern.compile("public\\s+(?:(?:final|abstract|sealed|strictfp)\\s+)*(?:class|interface|enum|record)\\s+(\\w+)");
     private static final Pattern ANY_TYPE =
             Pattern.compile("(?:class|interface|enum|record)\\s+(\\w+)");
 
+    /** Runs the complete analysis of one request: parsing, compiler checks, AST checks and merging of the findings. */
     public AnalysisResult analyze(AnalysisRequest request) {
         long start = System.currentTimeMillis();
         String source = request.getSourceCode().replace("\r\n", "\n");
@@ -49,65 +53,98 @@ public class AnalysisEngine {
         result.setTotalLines(source.endsWith("\n") ? lines.length - 1 : lines.length);
 
         // Step 1: parse the code into an AST (this does not need the compiler)
-        ParseResult<CompilationUnit> parsed = createParser().parse(source);
-        CompilationUnit unit = parsed.isSuccessful() ? parsed.getResult().orElse(null) : null;
+        ParseResult<CompilationUnit> parsed = parse(source);
+        boolean parserOverflowed = parsed == null;
+        CompilationUnit unit = !parserOverflowed && parsed.isSuccessful() ? parsed.getResult().orElse(null) : null;
 
         String className = findClassName(unit, source, filename);
         result.setAnalyzedClassName(className);
         checkFilename(filename, className, unit, source, result);
 
         List<Issue> compilerIssues = new ArrayList<>();
-        List<Issue> astIssues = new ArrayList<>();
 
         // Step 2: compiler-based analysis
-        CompilerAnalyzer compiler = new CompilerAnalyzer();
-        compiler.compile(source, className);
-        SyntaxAnalyzer syntaxAnalyzer = new SyntaxAnalyzer();
-        boolean hasSyntaxErrors;
+        boolean hasSyntaxErrors = runCompilerChecks(new SourceFile(source, lines, className), parsed, result, compilerIssues);
 
-        if (compiler.isCompilerAvailable()) {
-            List<Issue> syntaxIssues = syntaxAnalyzer.analyze(source, lines, compiler.getSyntaxErrors());
-            hasSyntaxErrors = !syntaxIssues.isEmpty();
-            compilerIssues.addAll(syntaxIssues);
-            if (hasSyntaxErrors) {
-                // After a syntax error the compiler's later checks are unreliable
-                result.addWarning("Type and flow checks were skipped because the code contains syntax errors. "
-                        + "Fix the syntax errors and analyze the code again for a complete result.");
-            } else {
-                compilerIssues.addAll(compiler.mapSemanticErrors(lines, result));
-            }
-            result.setCompilationSuccessful(compiler.getErrors().isEmpty());
-        } else {
+        // Step 3: AST-based analysis
+        List<Issue> astIssues = runAstChecks(unit, parserOverflowed, request, result);
+
+        result.setIssues(mergeAndNumber(compilerIssues, astIssues));
+        result.setStatus(result.isAstAnalysisCompleted() && !hasSyntaxErrors ? "completed" : "partial");
+        result.setAnalyzerDurationMs(System.currentTimeMillis() - start);
+        return result;
+    }
+
+    /** The submitted code: its text, its lines and the name of its public class. */
+    private record SourceFile(String text, String[] lines, String className) {
+    }
+
+    /** Compiles the code and maps its errors to issues. Returns true when the code has syntax errors. */
+    private boolean runCompilerChecks(SourceFile file, ParseResult<CompilationUnit> parsed, AnalysisResult result,
+                                      List<Issue> compilerIssues) {
+        CompilerAnalyzer compiler = new CompilerAnalyzer();
+        compiler.compile(file.text(), file.className());
+        SyntaxAnalyzer syntaxAnalyzer = new SyntaxAnalyzer();
+
+        if (!compiler.isCompilerAvailable()) {
             result.setCompilerAvailable(false);
             result.setCompilationSuccessful(null);
             result.addWarning("The Java compiler is not available (the analyzer must run on a JDK, not a JRE). "
                     + "Compiler-based checks were skipped; only AST-based checks were performed.");
-            hasSyntaxErrors = !parsed.isSuccessful();
-            if (hasSyntaxErrors) {
+            boolean hasParserProblems = parsed == null || !parsed.isSuccessful();
+            if (parsed != null && hasParserProblems) {
                 compilerIssues.addAll(syntaxAnalyzer.analyzeParserProblems(parsed.getProblems()));
             }
+            return hasParserProblems;
         }
 
-        // Step 3: AST-based analysis
+        List<Issue> syntaxIssues = syntaxAnalyzer.analyze(file.text(), file.lines(), compiler.getSyntaxErrors());
+        boolean hasSyntaxErrors = !syntaxIssues.isEmpty();
+        compilerIssues.addAll(syntaxIssues);
+        if (hasSyntaxErrors) {
+            // After a syntax error the compiler's later checks are unreliable
+            result.addWarning("Type and flow checks were skipped because the code contains syntax errors. "
+                    + "Fix the syntax errors and analyze the code again for a complete result.");
+        } else {
+            compilerIssues.addAll(compiler.mapSemanticErrors(file.lines(), result));
+        }
+        result.setCompilationSuccessful(compiler.getErrors().isEmpty());
+        return hasSyntaxErrors;
+    }
+
+    /** Runs the variable, logic and maintainability analyzers, or records which checks were skipped. */
+    private List<Issue> runAstChecks(CompilationUnit unit, boolean parserOverflowed, AnalysisRequest request,
+                                     AnalysisResult result) {
+        List<Issue> astIssues = new ArrayList<>();
         if (unit != null) {
             astIssues.addAll(new VariableAnalyzer().analyze(unit));
             astIssues.addAll(new LogicAnalyzer().analyze(unit));
             astIssues.addAll(new MaintainabilityAnalyzer(request.getSettings()).analyze(unit));
+            result.setMethodMetrics(new ComplexityAnalyzer().analyze(unit), REPORTED_METHODS);
             result.setAstAnalysisCompleted(true);
         } else {
             result.setAstAnalysisCompleted(false);
             result.getSkippedChecks().addAll(List.of(
                     "VAR-01", "VAR-04", "VAR-06", "LOG-01", "LOG-03", "LOG-04", "LOG-06", "LOG-07",
                     "QLT-01", "QLT-02", "QLT-03", "QLT-04", "QLT-05", "QLT-06"));
-            result.addWarning("The code could not be converted into an abstract syntax tree because of syntax errors, "
+            String reason = parserOverflowed
+                    ? "because it is nested too deeply (thousands of levels of parentheses or blocks)"
+                    : "because of syntax errors";
+            result.addWarning("The code could not be converted into an abstract syntax tree " + reason + ", "
                     + "so the AST-based checks (unused variables, logic and maintainability rules) were not performed. "
                     + "The quality score is provisional.");
         }
+        return astIssues;
+    }
 
-        result.setIssues(mergeAndNumber(compilerIssues, astIssues));
-        result.setStatus(result.isAstAnalysisCompleted() && !hasSyntaxErrors ? "completed" : "partial");
-        result.setAnalyzerDurationMs(System.currentTimeMillis() - start);
-        return result;
+    /** Parses the code. Returns null when the parser runs out of stack space on extremely deeply nested code. */
+    private ParseResult<CompilationUnit> parse(String source) {
+        try {
+            return createParser().parse(source);
+        } catch (StackOverflowError e) {
+            System.err.println("The parser stopped on deeply nested code: " + e);
+            return null;
+        }
     }
 
     private JavaParser createParser() {

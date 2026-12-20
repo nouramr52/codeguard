@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { CheckCircle2, CircleHelp, Clock, FileCode2, Loader2, ScanSearch, TriangleAlert, XCircle } from 'lucide-react';
+import { CheckCircle2, CircleHelp, Clock, FileCode2, Gauge, Loader2, ScanSearch, TriangleAlert, XCircle } from 'lucide-react';
 import SeverityChart from './SeverityChart';
-import { CATEGORIES, SEVERITIES, SEVERITY_STYLES, scoreColor } from '../utils/issueUtils';
+import { CATEGORIES, QUALITY_FACTORS, SEVERITIES, SEVERITY_STYLES, formatDensity, scoreColor } from '../utils/issueUtils';
 
 function ScoreRing({ score, provisional }) {
   const radius = 52;
@@ -143,6 +143,20 @@ function AnalysisSummary({ result, isAnalyzing, isOutdated }) {
         </div>
       </div>
 
+      {result.factorCounts && (
+        <div className="border-b border-slate-200 p-4">
+          <h3 className="mb-2 text-xs font-medium uppercase tracking-wide text-slate-500">By quality factor</h3>
+          <ul className="grid grid-cols-2 gap-x-6 gap-y-1">
+            {QUALITY_FACTORS.map((factor) => (
+              <li key={factor} className="flex justify-between text-sm text-slate-700">
+                <span>{factor}</span>
+                <span className="font-medium text-slate-900">{result.factorCounts[factor]}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <div className="px-4 py-2">
         <StatusRow icon={compilation.icon} label="Compilation" value={compilation.label} tone={compilation.tone} />
         <StatusRow
@@ -157,6 +171,13 @@ function AnalysisSummary({ result, isAnalyzing, isOutdated }) {
           value={result.status === 'completed' ? 'Complete analysis' : 'Partial analysis'}
           tone={result.status === 'completed' ? 'text-slate-700' : 'text-amber-700'}
         />
+        {result.metrics && (
+          <StatusRow
+            icon={Gauge}
+            label="Defect density"
+            value={`${formatDensity(result.metrics.defectsPerKloc)} (weighted ${result.metrics.weightedDefectsPerKloc ?? 'not defined'})`}
+          />
+        )}
         <StatusRow icon={Clock} label="Duration" value={`${(result.durationMs / 1000).toFixed(2)} s · ${result.totalLines} lines`} />
       </div>
     </section>

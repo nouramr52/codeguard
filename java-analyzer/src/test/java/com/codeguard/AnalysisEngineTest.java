@@ -23,6 +23,7 @@ import static com.codeguard.TestSupport.issues;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -190,5 +191,29 @@ class AnalysisEngineTest {
         assertEquals(30, settings.getMaxMethodLines());
         assertEquals(5, settings.getMaxParameters());
         assertEquals(4, settings.getMinDuplicateStatements());
+    }
+
+    @Test
+    @DisplayName("TC-ENG-17: code nested too deeply gives a partial result with a clear warning, not an error")
+    void deepNesting() {
+        // 20,000 levels overflow the stack of the parser on every usual stack size
+        String nested = "(".repeat(20000) + "1" + ")".repeat(20000);
+        AnalysisResult result = analyze("/** Test class. */\npublic class Test {\n    int value = " + nested + ";\n}\n");
+
+        assertEquals("partial", result.getStatus());
+        assertNull(result.getErrorMessage());
+        assertFalse(result.isAstAnalysisCompleted());
+        assertTrue(result.getWarnings().stream().anyMatch(w -> w.contains("nested too deeply")), result.getWarnings().toString());
+        assertTrue(result.getWarnings().stream().noneMatch(w -> w.contains("because of syntax errors")), result.getWarnings().toString());
+        assertEquals(14, result.getSkippedChecks().size());
+    }
+
+    @Test
+    @DisplayName("TC-ENG-18: code that is nested deeply, but within the limit, is still analyzed completely")
+    void moderateNesting() {
+        String nested = "(".repeat(100) + "1" + ")".repeat(100);
+        AnalysisResult result = analyze("/** Test class. */\npublic class Test {\n    int value = " + nested + ";\n}\n");
+        assertEquals("completed", result.getStatus());
+        assertTrue(result.isAstAnalysisCompleted());
     }
 }

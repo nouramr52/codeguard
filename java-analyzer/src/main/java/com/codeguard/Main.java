@@ -26,6 +26,7 @@ import java.nio.file.Path;
  */
 public class Main {
 
+    /** Reads one analysis request, runs the analysis and prints the result as JSON. */
     public static void main(String[] args) {
         PrintStream out = new PrintStream(System.out, true, StandardCharsets.UTF_8);
         Gson gson = new GsonBuilder().disableHtmlEscaping().create();

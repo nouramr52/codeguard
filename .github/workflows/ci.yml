@@ -1,0 +1,64 @@
+# Continuous integration: every push and pull request builds the analyzer and the frontend
+# and runs all automated tests (Java, backend, frontend) on Linux and on Windows.
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  test:
+    name: Build and test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            backend/package-lock.json
+            frontend/package-lock.json
+
+      # The wrapper script is stored without the execute permission
+      - name: Make the Maven Wrapper executable
+        if: runner.os != 'Windows'
+        run: chmod +x java-analyzer/mvnw
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm ci --prefix backend
+          npm ci --prefix frontend
+
+      - name: Build the Java analyzer
+        run: npm run build:analyzer
+
+      - name: Run all automated tests
+        run: npm test
+
+      - name: Build the frontend
+        run: npm run build
+
+      - name: Check the production dependencies for known vulnerabilities
+        run: |
+          npm audit --omit=dev --prefix backend
+          npm audit --omit=dev --prefix frontend

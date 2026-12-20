@@ -125,6 +125,7 @@ public final class TypeUtils {
         return NUMERIC_RANK.get(target) < NUMERIC_RANK.get(source);
     }
 
+    /** The range of values of a numeric type as text, for example "-2,147,483,648 to 2,147,483,647" for int. */
     public static String rangeOf(String type) {
         return RANGES.getOrDefault(type, "its valid range");
     }

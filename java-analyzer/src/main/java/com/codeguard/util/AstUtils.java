@@ -54,10 +54,12 @@ public final class AstUtils {
         return node.getBegin().map(position -> position.line).orElse(0);
     }
 
+    /** Column of the first character of the node (1-based). */
     public static int column(Node node) {
         return node.getBegin().map(position -> position.column).orElse(0);
     }
 
+    /** Last line of the node. */
     public static int endLine(Node node) {
         return node.getEnd().map(position -> position.line).orElse(line(node));
     }
@@ -77,93 +79,120 @@ public final class AstUtils {
         while (parentOptional.isPresent()) {
             Node parent = parentOptional.get();
 
-            if (parent instanceof VariableDeclarationExpr) {
-                // int a = 1, b = a;  -> "a" is visible inside the declaration of "b"
-                Node found = findInDeclarators(((VariableDeclarationExpr) parent).getVariables(), child, name);
-                if (found != null) return found;
-            } else if (parent instanceof BlockStmt) {
-                Node found = findInStatements(((BlockStmt) parent).getStatements(), child, name);
-                if (found != null) return found;
-            } else if (parent instanceof SwitchEntry) {
-                Node found = findInStatements(((SwitchEntry) parent).getStatements(), child, name);
-                if (found != null) return found;
-            } else if (parent instanceof SwitchStmt) {
-                // A switch block is one scope: declarations in earlier cases are still visible
-                for (SwitchEntry entry : ((SwitchStmt) parent).getEntries()) {
-                    if (entry == child) break;
-                    Node found = findInStatements(entry.getStatements(), null, name);
-                    if (found != null) return found;
-                }
-            } else if (parent instanceof ForStmt) {
-                for (Expression init : ((ForStmt) parent).getInitialization()) {
-                    if (init instanceof VariableDeclarationExpr) {
-                        Node found = findInDeclarators(((VariableDeclarationExpr) init).getVariables(), null, name);
-                        if (found != null) return found;
-                    }
-                }
-            } else if (parent instanceof ForEachStmt) {
-                ForEachStmt forEach = (ForEachStmt) parent;
-                if (child != forEach.getIterable()) {
-                    Node found = findInDeclarators(forEach.getVariable().getVariables(), null, name);
-                    if (found != null) return found;
-                }
-            } else if (parent instanceof TryStmt) {
-                TryStmt tryStmt = (TryStmt) parent;
-                if (child == tryStmt.getTryBlock()) {
-                    for (Expression resource : tryStmt.getResources()) {
-                        if (resource instanceof VariableDeclarationExpr) {
-                            Node found = findInDeclarators(((VariableDeclarationExpr) resource).getVariables(), null, name);
-                            if (found != null) return found;
-                        }
-                    }
-                }
-            } else if (parent instanceof CatchClause) {
-                Parameter parameter = ((CatchClause) parent).getParameter();
-                if (parameter.getNameAsString().equals(name)) return parameter;
-            } else if (parent instanceof LambdaExpr) {
-                for (Parameter parameter : ((LambdaExpr) parent).getParameters()) {
-                    if (parameter.getNameAsString().equals(name)) return parameter;
-                }
-            } else if (parent instanceof IfStmt) {
-                // if (obj instanceof String text) { ... text ... }
-                IfStmt ifStmt = (IfStmt) parent;
-                if (child == ifStmt.getThenStmt()) {
-                    Node found = findPatternVariable(ifStmt.getCondition(), name);
-                    if (found != null) return found;
-                }
-            } else if (parent instanceof BinaryExpr) {
-                // obj instanceof String text && text.isEmpty()
-                BinaryExpr binary = (BinaryExpr) parent;
-                if (binary.getOperator() == BinaryExpr.Operator.AND && child == binary.getRight()) {
-                    Node found = findPatternVariable(binary.getLeft(), name);
-                    if (found != null) return found;
-                }
-            } else if (parent instanceof CallableDeclaration) {
-                // Method or constructor parameters are the last local scope
-                for (Parameter parameter : ((CallableDeclaration<?>) parent).getParameters()) {
-                    if (parameter.getNameAsString().equals(name)) return parameter;
-                }
-                if (!isInsideLocalOrAnonymousClass(parent)) return null;
-            } else if (parent instanceof InitializerDeclaration) {
-                if (!isInsideLocalOrAnonymousClass(parent)) return null;
-            } else if (parent instanceof TypeDeclaration) {
-                // A field with the same name hides the outer local variable
-                if (declaresField((TypeDeclaration<?>) parent, name)) return null;
-                if (!(parent.getParentNode().orElse(null) instanceof LocalClassDeclarationStmt)) return null;
-            } else if (parent instanceof ObjectCreationExpr) {
-                ObjectCreationExpr creation = (ObjectCreationExpr) parent;
-                if (creation.getAnonymousClassBody().isPresent()) {
-                    for (Node member : creation.getAnonymousClassBody().get()) {
-                        if (member instanceof FieldDeclaration
-                                && findInDeclarators(((FieldDeclaration) member).getVariables(), null, name) != null) {
-                            return null;
-                        }
-                    }
-                }
-            }
+            Node found = declarationInStatementScope(parent, child, name);
+            if (found == null) found = declarationInExpressionScope(parent, child, name);
+            if (found != null) return found;
+            if (endsLocalScope(parent, name)) return null;
 
             child = parent;
             parentOptional = parent.getParentNode();
+        }
+        return null;
+    }
+
+    /** Scopes made by blocks, switches, loops and try statements. Returns null when this parent declares nothing. */
+    private static Node declarationInStatementScope(Node parent, Node child, String name) {
+        if (parent instanceof VariableDeclarationExpr) {
+            // int a = 1, b = a;  -> "a" is visible inside the declaration of "b"
+            return findInDeclarators(((VariableDeclarationExpr) parent).getVariables(), child, name);
+        }
+        if (parent instanceof BlockStmt) {
+            return findInStatements(((BlockStmt) parent).getStatements(), child, name);
+        }
+        if (parent instanceof SwitchEntry) {
+            return findInStatements(((SwitchEntry) parent).getStatements(), child, name);
+        }
+        if (parent instanceof SwitchStmt) {
+            return findInEarlierSwitchEntries((SwitchStmt) parent, child, name);
+        } else if (parent instanceof ForStmt) {
+            return findInVariableExpressions(((ForStmt) parent).getInitialization(), name);
+        } else if (parent instanceof ForEachStmt) {
+            ForEachStmt forEach = (ForEachStmt) parent;
+            if (child != forEach.getIterable()) {
+                return findInDeclarators(forEach.getVariable().getVariables(), null, name);
+            }
+        } else if (parent instanceof TryStmt) {
+            TryStmt tryStmt = (TryStmt) parent;
+            if (child == tryStmt.getTryBlock()) {
+                return findInVariableExpressions(tryStmt.getResources(), name);
+            }
+        }
+        return null;
+    }
+
+    /** A switch block is one scope: declarations in earlier cases are still visible. */
+    private static Node findInEarlierSwitchEntries(SwitchStmt switchStmt, Node child, String name) {
+        for (SwitchEntry entry : switchStmt.getEntries()) {
+            if (entry == child) break;
+            Node found = findInStatements(entry.getStatements(), null, name);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    /** Scopes made by catch clauses, lambdas, pattern variables and method or constructor parameters. */
+    private static Node declarationInExpressionScope(Node parent, Node child, String name) {
+        if (parent instanceof CatchClause) {
+            return parameterNamed(List.of(((CatchClause) parent).getParameter()), name);
+        }
+        if (parent instanceof LambdaExpr) {
+            return parameterNamed(((LambdaExpr) parent).getParameters(), name);
+        }
+        if (parent instanceof IfStmt) {
+            // if (obj instanceof String text) { ... text ... }
+            IfStmt ifStmt = (IfStmt) parent;
+            return child == ifStmt.getThenStmt() ? findPatternVariable(ifStmt.getCondition(), name) : null;
+        }
+        if (parent instanceof BinaryExpr) {
+            // obj instanceof String text && text.isEmpty()
+            BinaryExpr binary = (BinaryExpr) parent;
+            boolean rightOfAnd = binary.getOperator() == BinaryExpr.Operator.AND && child == binary.getRight();
+            return rightOfAnd ? findPatternVariable(binary.getLeft(), name) : null;
+        }
+        if (parent instanceof CallableDeclaration) {
+            // Method or constructor parameters are the last local scope
+            return parameterNamed(((CallableDeclaration<?>) parent).getParameters(), name);
+        }
+        return null;
+    }
+
+    /** True when the search must stop because the enclosing type or member hides everything outside it. */
+    private static boolean endsLocalScope(Node parent, String name) {
+        if (parent instanceof CallableDeclaration || parent instanceof InitializerDeclaration) {
+            return !isInsideLocalOrAnonymousClass(parent);
+        }
+        if (parent instanceof TypeDeclaration) {
+            // A field with the same name hides the outer local variable
+            return declaresField((TypeDeclaration<?>) parent, name)
+                    || !(parent.getParentNode().orElse(null) instanceof LocalClassDeclarationStmt);
+        }
+        return parent instanceof ObjectCreationExpr && anonymousClassDeclaresField((ObjectCreationExpr) parent, name);
+    }
+
+    private static boolean anonymousClassDeclaresField(ObjectCreationExpr creation, String name) {
+        if (creation.getAnonymousClassBody().isEmpty()) return false;
+        for (Node member : creation.getAnonymousClassBody().get()) {
+            if (member instanceof FieldDeclaration
+                    && findInDeclarators(((FieldDeclaration) member).getVariables(), null, name) != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static Node findInVariableExpressions(List<Expression> expressions, String name) {
+        for (Expression expression : expressions) {
+            if (expression instanceof VariableDeclarationExpr) {
+                Node found = findInDeclarators(((VariableDeclarationExpr) expression).getVariables(), null, name);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private static Node parameterNamed(List<Parameter> parameters, String name) {
+        for (Parameter parameter : parameters) {
+            if (parameter.getNameAsString().equals(name)) return parameter;
         }
         return null;
     }
@@ -251,6 +280,7 @@ public final class AstUtils {
         return parent instanceof UnaryExpr && isIncrementOrDecrement((UnaryExpr) parent);
     }
 
+    /** True for ++ and -- in prefix or postfix form. */
     public static boolean isIncrementOrDecrement(UnaryExpr unary) {
         UnaryExpr.Operator operator = unary.getOperator();
         return operator == UnaryExpr.Operator.PREFIX_INCREMENT
@@ -271,6 +301,7 @@ public final class AstUtils {
         return false;
     }
 
+    /** True when the node contains a use of the given name. */
     public static boolean containsName(Node node, String name) {
         if (node instanceof NameExpr && ((NameExpr) node).getNameAsString().equals(name)) return true;
         for (NameExpr nameExpr : node.findAll(NameExpr.class)) {

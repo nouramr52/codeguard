@@ -20,6 +20,14 @@ export const CATEGORIES = [
   { key: 'maintainability', label: 'Code Quality' },
 ];
 
+// McCall quality factors (lecture 4); the rules are assigned to them by the backend
+export const QUALITY_FACTORS = ['Correctness', 'Reliability', 'Maintainability', 'Testability'];
+
+/** Defects per 1,000 lines as text; null (code without lines) is "not defined". */
+export function formatDensity(value) {
+  return value === null || value === undefined ? 'not defined' : `${value} per KLOC`;
+}
+
 export function categoryLabel(key) {
   const category = CATEGORIES.find((item) => item.key === key);
   return category ? category.label : key;

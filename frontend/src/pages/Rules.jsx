@@ -75,6 +75,7 @@ function Rules() {
                     <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs font-medium text-slate-700">{rule.id}</span>
                     <h3 className="font-semibold text-slate-900">{rule.name}</h3>
                     <span className="ml-auto flex items-center gap-2 text-xs text-slate-500">
+                      Quality factor: <span className="font-medium text-slate-700">{rule.qualityFactor}</span>
                       Detection: <span className="font-medium text-slate-700">{rule.detection}</span>
                       <SeverityBadge severity={rule.severity} />
                     </span>
@@ -98,7 +99,19 @@ function Rules() {
         );
       })}
 
-      <section className="mt-8 rounded-lg border border-slate-200 bg-white p-4 text-sm text-slate-600">
+      {data.qualityFactors && (
+        <section className="mt-8 rounded-lg border border-slate-200 bg-white p-4 text-sm text-slate-600">
+          <h2 className="mb-1 font-semibold text-slate-900">Quality factors</h2>
+          <p>Every rule is assigned to the McCall quality factor it mainly protects. The assignment is a design decision of this project.</p>
+          <dl className="mt-2 space-y-1">
+            {data.qualityFactors.map((factor) => (
+              <div key={factor.key}><dt className="inline font-medium text-slate-800">{factor.key}: </dt><dd className="inline">{factor.definition}</dd></div>
+            ))}
+          </dl>
+        </section>
+      )}
+
+      <section className="mt-4 rounded-lg border border-slate-200 bg-white p-4 text-sm text-slate-600">
         <h2 className="mb-1 font-semibold text-slate-900">Severity and confidence</h2>
         <p><span className="font-medium text-slate-800">Critical</span> - serious defects with a high risk of failure (for example definite integer division by zero).
           {' '}<span className="font-medium text-slate-800">High</span> - compilation errors and substantial programming defects.

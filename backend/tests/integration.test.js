@@ -56,6 +56,32 @@ describeIfBuilt('Integration with the real Java analyzer', () => {
     expect(result.issues[0]).toEqual(expect.objectContaining({ ruleId: 'SYN-01', line: 4, severity: 'High', source: 'Compiler' }));
   });
 
+  test('TC-INT-08: code nested far too deeply gives a partial analysis, not an error', async () => {
+    const nested = `${'('.repeat(20000)}1${')'.repeat(20000)}`;
+    const sourceCode = `/** Test class. */\npublic class Main {\n    int value = ${nested};\n}\n`;
+    const response = await request(app).post('/api/analyze').send({ filename: 'Main.java', sourceCode });
+    expect(response.status).toBe(200);
+    expect(response.body.status).toBe('partial');
+    expect(response.body.scoreIsProvisional).toBe(true);
+    expect(response.body.warnings.join(' ')).toMatch(/nested too deeply/);
+  });
+
+  test('TC-INT-09: defect density, quality factors and method measures come through the real analyzer', async () => {
+    const result = await analyzeExample('MixedDefects.java');
+    expect(result.metrics.linesOfCode).toBe(result.totalLines);
+    expect(result.metrics.defectsPerKloc).toBeCloseTo((result.totalIssues / result.totalLines) * 1000, 1);
+    const factorTotal = Object.values(result.factorCounts).reduce((sum, count) => sum + count, 0);
+    expect(factorTotal).toBe(result.totalIssues);
+    expect(result.issues.every((item) => typeof item.qualityFactor === 'string')).toBe(true);
+    expect(result.methodCount).toBeGreaterThan(0);
+    expect(result.methodMetrics.length).toBeGreaterThan(0);
+    const complexities = result.methodMetrics.map((method) => method.cyclomaticComplexity);
+    expect(complexities).toEqual([...complexities].sort((a, b) => b - a));
+    const partial = await analyzeExample('SyntaxMissingSemicolon.java');
+    expect(partial.methodMetrics).toEqual([]);
+    expect(partial.methodCount).toBe(0);
+  });
+
   test('TC-INT-04: all four categories are detected through the API', async () => {
     const syntax = ruleIds(await analyzeExample('SyntaxUnclosedString.java'));
     const variables = ruleIds(await analyzeExample('VariableDefects.java'));

@@ -19,8 +19,11 @@ public class AnalysisResult {
     private List<Issue> issues = new ArrayList<>();
     private List<String> warnings = new ArrayList<>();
     private List<String> skippedChecks = new ArrayList<>();
+    private int methodCount;
+    private List<MethodMetric> methodMetrics = new ArrayList<>();
     private String errorMessage;
 
+    /** Creates a result with status "error" and a message instead of findings. */
     public static AnalysisResult error(String message) {
         AnalysisResult result = new AnalysisResult();
         result.status = "error";
@@ -28,6 +31,7 @@ public class AnalysisResult {
         return result;
     }
 
+    /** Adds a warning for the user; the same text is stored only once. */
     public void addWarning(String warning) {
         if (!warnings.contains(warning)) {
             warnings.add(warning);
@@ -55,4 +59,14 @@ public class AnalysisResult {
     public List<String> getWarnings() { return warnings; }
     public List<String> getSkippedChecks() { return skippedChecks; }
     public String getErrorMessage() { return errorMessage; }
+    /** Number of methods and constructors that were measured. */
+    public int getMethodCount() { return methodCount; }
+    /** The measured methods, the most complex first; the list is limited to the most complex ones. */
+    public List<MethodMetric> getMethodMetrics() { return methodMetrics; }
+
+    /** Stores the measures of all methods: the count of all of them and the {@code limit} most complex ones. */
+    public void setMethodMetrics(List<MethodMetric> all, int limit) {
+        this.methodCount = all.size();
+        this.methodMetrics = new ArrayList<>(all.subList(0, Math.min(limit, all.size())));
+    }
 }

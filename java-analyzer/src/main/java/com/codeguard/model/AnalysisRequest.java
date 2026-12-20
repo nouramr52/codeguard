@@ -26,6 +26,7 @@ public class AnalysisRequest {
         return sourceCode == null ? "" : sourceCode;
     }
 
+    /** The maintainability thresholds of this request (the defaults when none were sent). */
     public AnalysisSettings getSettings() {
         if (settings == null) {
             settings = new AnalysisSettings();

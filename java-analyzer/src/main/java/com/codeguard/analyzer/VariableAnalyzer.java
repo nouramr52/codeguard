@@ -32,6 +32,7 @@ import java.util.Optional;
  */
 public class VariableAnalyzer {
 
+    /** Runs the variable rules (unused, uninitialized and unsafe cast) on the syntax tree of one file. */
     public List<Issue> analyze(CompilationUnit unit) {
         List<Issue> issues = new ArrayList<>();
         for (VariableDeclarator variable : unit.findAll(VariableDeclarator.class)) {
@@ -59,27 +60,25 @@ public class VariableAnalyzer {
      */
     private void checkUnusedVariable(VariableDeclarator variable, List<Issue> issues) {
         String name = variable.getNameAsString();
-        Node declarationExpr = variable.getParentNode().get();
-        Node holder = declarationExpr.getParentNode().orElse(null);
-
-        // Skip cases where an unused name is normal: for-each variables, try-with-resources and "ignored" names
-        if (holder instanceof ForEachStmt || holder instanceof TryStmt
-                || name.equals("_") || name.startsWith("ignored")) {
-            return;
-        }
+        if (isNormallyUnused(variable, name)) return;
         Optional<Node> scope = AstUtils.enclosingBody(variable);
         if (scope.isEmpty()) return;
 
         List<NameExpr> references = AstUtils.findReferences(scope.get(), variable, name);
-        boolean isRead = false;
-        for (NameExpr reference : references) {
-            if (!AstUtils.isWriteOnly(reference)) {
-                isRead = true;
-                break;
-            }
-        }
-        if (isRead) return;
+        if (references.stream().anyMatch(reference -> !AstUtils.isWriteOnly(reference))) return;
 
+        issues.add(unusedVariableIssue(variable, name, references));
+    }
+
+    /** For-each variables, try-with-resources variables and "ignored" names are expected to stay unused. */
+    private boolean isNormallyUnused(VariableDeclarator variable, String name) {
+        Node declarationExpr = variable.getParentNode().get();
+        Node holder = declarationExpr.getParentNode().orElse(null);
+        return holder instanceof ForEachStmt || holder instanceof TryStmt
+                || name.equals("_") || name.startsWith("ignored");
+    }
+
+    private Issue unusedVariableIssue(VariableDeclarator variable, String name, List<NameExpr> references) {
         String description = references.isEmpty()
                 ? "The local variable '" + name + "' is declared on line " + AstUtils.line(variable)
                         + " but never used."
@@ -92,12 +91,12 @@ public class VariableAnalyzer {
             exampleFix = variable.getInitializer().get() + ";";
         }
 
-        issues.add(new Issue("VAR-01", "Unused variable '" + name + "'", Issue.LOW, Issue.DEFINITE,
+        return new Issue("VAR-01", "Unused variable '" + name + "'", Issue.LOW, Issue.DEFINITE,
                 AstUtils.line(variable), AstUtils.column(variable))
                 .alsoCovers("VAR-04")
                 .description(description)
                 .suggestion(suggestion)
-                .exampleFix(exampleFix));
+                .exampleFix(exampleFix);
     }
 
     // ---------------------------------------------------------------- VAR-03

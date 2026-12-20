@@ -23,7 +23,7 @@ gives the content, the visuals to use and who presents. All numbers come from
 | 15 | User interface | Editor, summary, issues table with filters, details panel, Rules and About pages | 3 screenshots | 5 |
 | 16 | Security | No code execution, no shell, fixed JAR path, input limits, timeout, path traversal protection | Table from System_Design.md §8 | 5 |
 | 17 | Testing strategy | Positive / negative / edge tests per rule; unit, API, end-to-end, manual UI checklist; false-positive control | Test pyramid | 4 |
-| 18 | Test results | 102 JUnit + 64 Jest = 166 automated tests, all passing; 20 manual UI checks; defects found and fixed during testing | Results table, example results table | 4 |
+| 18 | Test results | 153 JUnit + 96 Jest + 42 Vitest = 291 automated tests, all passing; 23 manual UI checks; defects found and fixed during testing | Results table, example results table | 4 |
 | 19 | Limitations, future work and conclusion | Single file, no external libraries, heuristic rules, educational score; future: multi-file projects, more rules, IDE plugin; summary; questions | Bullet list | all |
 
 ## Speaker notes — key messages

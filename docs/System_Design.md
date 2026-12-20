@@ -39,7 +39,9 @@ flowchart LR
         ENG --> SA[SyntaxAnalyzer]
         ENG --> VA[VariableAnalyzer]
         ENG --> LA[LogicAnalyzer]
+        LA --> LC[six checkers: conditions, control flow,\nempty branches, infinite loops,\nfor loops, division]
         ENG --> MA[MaintainabilityAnalyzer]
+        ENG --> CX[ComplexityAnalyzer]
     end
 ```
 
@@ -80,8 +82,19 @@ flowchart LR
 | `CompilerAnalyzer` | VAR-02, VAR-03, VAR-05, VAR-06 (implicit), LOG-02 (unreachable), LOG-05 (flow), SYN-03 (duplicate declaration), CMP-01 |
 | `SyntaxAnalyzer` + `DelimiterScanner` | SYN-01, SYN-02, SYN-03 |
 | `VariableAnalyzer` | VAR-01 / VAR-04 (one finding covering both), VAR-03 (fallback), VAR-06 (explicit casts) |
-| `LogicAnalyzer` | LOG-01 to LOG-07 |
+| `LogicAnalyzer` (dispatches to the checkers below) | LOG-01 to LOG-07 |
+| `ConditionChecker` | LOG-01 |
+| `ControlFlowChecker` | LOG-02 (dead code), LOG-05 (missing return) |
+| `EmptyBranchChecker` | LOG-03 |
+| `InfiniteLoopChecker` | LOG-04 |
+| `ForLoopChecker` | LOG-06 |
+| `DivisionChecker` | LOG-07 |
 | `MaintainabilityAnalyzer` | QLT-01 to QLT-06 |
+| `ComplexityAnalyzer` + `CodeMetrics` | no rule: cyclomatic complexity, nesting depth and code lines per method (report only) |
+
+Each checker has one responsibility (lecture 9); `LogicAnalyzer` only walks the syntax tree and hands each node to the right
+checker. `LogicSupport` holds the small helpers the checkers share. `SelfCheckTest` keeps the classes below 500 lines
+and the methods at or below a cyclomatic complexity of 15.
 
 ## 3. UML class diagram (Java analyzer)
 
@@ -122,13 +135,33 @@ classDiagram
     }
     class LogicAnalyzer {
         +analyze(CompilationUnit unit) List~Issue~
-        -checkCondition(...) void
-        -checkStatementsAfterJump(...) void
-        -checkEmptyBranches(...) void
-        -checkInfiniteLoop(...) void
-        -checkMissingReturn(...) void
-        -checkForLoop(...) void
-        -checkDivisionByZero(...) void
+    }
+    class ConditionChecker {
+        ~checkCondition(...) void
+        ~checkSelfComparison(...) void
+    }
+    class ControlFlowChecker {
+        ~checkStatementsAfterJump(...) void
+        ~checkMissingReturn(...) void
+    }
+    class EmptyBranchChecker {
+        ~checkEmptyBranches(...) void
+    }
+    class InfiniteLoopChecker {
+        ~checkInfiniteLoop(...) void
+    }
+    class ForLoopChecker {
+        ~checkForLoop(...) void
+    }
+    class DivisionChecker {
+        ~checkDivisionByZero(...) void
+    }
+    class ComplexityAnalyzer {
+        +analyze(CompilationUnit unit) List~MethodMetric~
+    }
+    class MethodMetric {
+        +getCyclomaticComplexity() int
+        +getRating() String
     }
     class MaintainabilityAnalyzer {
         +MaintainabilityAnalyzer(AnalysisSettings settings)
@@ -212,6 +245,15 @@ classDiagram
     AnalysisEngine --> VariableAnalyzer
     AnalysisEngine --> LogicAnalyzer
     AnalysisEngine --> MaintainabilityAnalyzer
+    AnalysisEngine --> ComplexityAnalyzer
+    ComplexityAnalyzer ..> MethodMetric : creates
+    LogicAnalyzer --> ConditionChecker
+    LogicAnalyzer --> ControlFlowChecker
+    LogicAnalyzer --> EmptyBranchChecker
+    LogicAnalyzer --> InfiniteLoopChecker
+    LogicAnalyzer --> ForLoopChecker
+    LogicAnalyzer --> DivisionChecker
+    ForLoopChecker --> InfiniteLoopChecker
     AnalysisEngine ..> AnalysisResult : creates
     AnalysisRequest o-- AnalysisSettings
     AnalysisResult o-- "0..*" Issue
@@ -219,12 +261,14 @@ classDiagram
     SyntaxAnalyzer ..> DelimiterScanner
     VariableAnalyzer ..> AstUtils
     VariableAnalyzer ..> TypeUtils
-    LogicAnalyzer ..> AstUtils
+    ConditionChecker ..> AstUtils
+    DivisionChecker ..> AstUtils
     MaintainabilityAnalyzer ..> AnalysisSettings
     CompilerAnalyzer ..> Issue : creates
     SyntaxAnalyzer ..> Issue : creates
     VariableAnalyzer ..> Issue : creates
-    LogicAnalyzer ..> Issue : creates
+    ConditionChecker ..> Issue : creates
+    DivisionChecker ..> Issue : creates
     MaintainabilityAnalyzer ..> Issue : creates
 ```
 

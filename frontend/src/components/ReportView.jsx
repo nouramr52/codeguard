@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { Download, Printer, ShieldCheck, TriangleAlert, X } from 'lucide-react';
-import { CATEGORIES, SEVERITIES, SEVERITY_RANK, categoryLabel, formatLocation } from '../utils/issueUtils';
+import { CATEGORIES, QUALITY_FACTORS, SEVERITIES, SEVERITY_RANK, categoryLabel, formatDensity, formatLocation } from '../utils/issueUtils';
 import { SETTING_FIELDS } from '../utils/settings';
 
 const GENERAL_LIMITATIONS = [
@@ -106,12 +106,13 @@ function ReportView({ result, snapshot, isOutdated, onClose }) {
             ['Analysis completeness', completeness],
             ['Lines of code', result.totalLines],
             ['Total defects', result.totalIssues],
+            ...(result.metrics ? [['Defect density', `${formatDensity(result.metrics.defectsPerKloc)}; weighted by severity: ${result.metrics.weightedDefectsPerKloc ?? 'not defined'} penalty points per KLOC`]] : []),
             ['Quality score', `${result.qualityScore} / 100 - ${result.qualityLevel}${result.scoreIsProvisional ? ' (provisional, analysis incomplete)' : ''}`],
             ['Thresholds', SETTING_FIELDS.map((field) => `${field.label}: ${snapshot.settings[field.name]}`).join('; ')],
           ]} />
         </section>
 
-        <section className="mt-6 grid grid-cols-2 gap-8 break-inside-avoid">
+        <section className="mt-6 grid grid-cols-3 gap-6 break-inside-avoid">
           <div>
             <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-500">2. Severity distribution</h2>
             <Table rows={SEVERITIES.map((severity) => [severity, result.severityCounts[severity.toLowerCase()]])} />
@@ -120,10 +121,16 @@ function ReportView({ result, snapshot, isOutdated, onClose }) {
             <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-500">3. Category distribution</h2>
             <Table rows={CATEGORIES.map((category) => [category.label, result.categoryCounts[category.key]])} />
           </div>
+          {result.factorCounts && (
+            <div>
+              <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-500">4. Quality factor distribution</h2>
+              <Table rows={QUALITY_FACTORS.map((factor) => [factor, result.factorCounts[factor]])} />
+            </div>
+          )}
         </section>
 
         <section className="mt-6">
-          <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-500">4. Detected defects</h2>
+          <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-500">5. Detected defects</h2>
           {issues.length === 0 ? (
             <p className="text-sm text-slate-700">
               {result.status === 'completed'
@@ -154,7 +161,45 @@ function ReportView({ result, snapshot, isOutdated, onClose }) {
         </section>
 
         <section className="mt-6 break-inside-avoid">
-          <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-500">5. Analysis warnings and limitations</h2>
+          <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-500">6. Most complex methods</h2>
+          {result.methodMetrics && result.methodMetrics.length > 0 ? (
+            <>
+              <p className="mb-2 text-xs text-slate-500">
+                Cyclomatic complexity (McCabe) of the {result.methodMetrics.length} most complex of {result.methodCount} methods.
+                This is information about the code, not a defect. Bands: Low up to 10, Moderate 11-20, High 21-50, Very high above 50.
+              </p>
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 text-left text-xs uppercase text-slate-500">
+                    <th scope="col" className="py-1 pr-3 font-medium">Method</th>
+                    <th scope="col" className="py-1 pr-3 font-medium">Line</th>
+                    <th scope="col" className="py-1 pr-3 font-medium">Complexity</th>
+                    <th scope="col" className="py-1 pr-3 font-medium">Rating</th>
+                    <th scope="col" className="py-1 pr-3 font-medium">Code lines</th>
+                    <th scope="col" className="py-1 font-medium">Nesting</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {result.methodMetrics.map((method) => (
+                    <tr key={`${method.name}:${method.line}`} className="border-b border-slate-100 last:border-0">
+                      <td className="py-1 pr-3 font-mono text-xs text-slate-900">{method.name}</td>
+                      <td className="py-1 pr-3 text-slate-700">{method.line}</td>
+                      <td className="py-1 pr-3 text-slate-900">{method.cyclomaticComplexity}</td>
+                      <td className="py-1 pr-3 text-slate-700">{method.rating}</td>
+                      <td className="py-1 pr-3 text-slate-700">{method.codeLines}</td>
+                      <td className="py-1 text-slate-700">{method.maxNesting}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </>
+          ) : (
+            <p className="text-sm text-slate-700">Methods were not measured because the code could not be converted into a syntax tree.</p>
+          )}
+        </section>
+
+        <section className="mt-6 break-inside-avoid">
+          <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-500">7. Analysis warnings and limitations</h2>
           <ul className="list-disc space-y-1 pl-5 text-sm text-slate-700">
             {result.warnings.map((warning) => <li key={warning}>{warning}</li>)}
             {GENERAL_LIMITATIONS.map((text) => <li key={text}>{text}</li>)}

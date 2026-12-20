@@ -18,4 +18,10 @@ export default defineConfig({
   build: {
     chunkSizeWarningLimit: 4000,
   },
+  // Unit tests run in a simulated browser (jsdom); "npm test" starts them
+  test: {
+    environment: 'jsdom',
+    setupFiles: ['./src/tests/setup.js'],
+    include: ['src/tests/**/*.test.{js,jsx}'],
+  },
 });

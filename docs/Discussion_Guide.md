@@ -120,7 +120,7 @@ and the file name is never used as a file path (the code is compiled in memory).
 
 ## 7. Testing
 
-**How many tests?** 102 JUnit tests and 64 Jest tests, all passing (see Test_Results.md), plus a manual UI checklist of 20 items.
+**How many tests?** 153 JUnit tests, 96 Jest tests and 42 Vitest tests, all passing (see Test_Results.md), plus a manual UI checklist of 23 items.
 
 **How did you avoid false positives?** Every rule has negative tests, and two example files with valid code
 (`CleanCode.java`, `SafePatterns.java`) must produce zero findings.
