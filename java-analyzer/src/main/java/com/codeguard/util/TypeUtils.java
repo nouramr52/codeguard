@@ -66,8 +66,17 @@ public final class TypeUtils {
         }
     }
 
+    /** Fallback when the symbol solver fails: the type of a literal such as 5 or "text", or of a local variable. */
     private static String typeFromLiteralOrDeclaration(Expression expression) {
         Expression inner = AstUtils.unwrap(expression);
+        String literalType = literalType(inner);
+        if (literalType != null) return literalType;
+        if (inner.isNameExpr()) return declaredType(inner.asNameExpr());
+        return null;
+    }
+
+    /** 5 is an int, 5L a long, 'a' a char, 2.5 a double and 2.5f a float. Returns null for anything that is not a literal. */
+    private static String literalType(Expression inner) {
         if (inner.isIntegerLiteralExpr()) return "int";
         if (inner.isLongLiteralExpr()) return "long";
         if (inner.isCharLiteralExpr()) return "char";
@@ -77,21 +86,23 @@ public final class TypeUtils {
             String value = inner.asDoubleLiteralExpr().getValue().toLowerCase();
             return value.endsWith("f") ? "float" : "double";
         }
-        if (inner.isNameExpr()) {
-            NameExpr name = inner.asNameExpr();
-            Node declaration = AstUtils.findLocalDeclaration(name, name.getNameAsString());
-            Type declaredType = null;
-            if (declaration instanceof VariableDeclarator) {
-                declaredType = ((VariableDeclarator) declaration).getType();
-            } else if (declaration instanceof Parameter) {
-                declaredType = ((Parameter) declaration).getType();
-            }
-            if (declaredType != null && !declaredType.isVarType()) {
-                String typeName = declaredType.asString();
-                return typeName.equals("String") ? "java.lang.String" : typeName;
-            }
-        }
         return null;
+    }
+
+    /** For a variable name: the type written in its declaration, for example "double" for "double price = 9.5;". */
+    private static String declaredType(NameExpr name) {
+        Node declaration = AstUtils.findLocalDeclaration(name, name.getNameAsString());
+        Type declaredType = null;
+        if (declaration instanceof VariableDeclarator) {
+            declaredType = ((VariableDeclarator) declaration).getType();
+        } else if (declaration instanceof Parameter) {
+            declaredType = ((Parameter) declaration).getType();
+        }
+        if (declaredType == null || declaredType.isVarType()) {
+            return null; // not found, or "var x = ...", where the type is not written
+        }
+        String typeName = declaredType.asString();
+        return typeName.equals("String") ? "java.lang.String" : typeName;
     }
 
     public static boolean isNumericPrimitive(String type) {

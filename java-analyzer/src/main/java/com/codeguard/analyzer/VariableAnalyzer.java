@@ -64,9 +64,15 @@ public class VariableAnalyzer {
         Optional<Node> scope = AstUtils.enclosingBody(variable);
         if (scope.isEmpty()) return;
 
+        // Every place in the method where this variable's name is used
         List<NameExpr> references = AstUtils.findReferences(scope.get(), variable, name);
-        if (references.stream().anyMatch(reference -> !AstUtils.isWriteOnly(reference))) return;
 
+        // If any use READS the value, the variable is used. Writes like "x = 7;" or "x++;" do not count.
+        for (NameExpr reference : references) {
+            if (!AstUtils.isWriteOnly(reference)) {
+                return;
+            }
+        }
         issues.add(unusedVariableIssue(variable, name, references));
     }
 
@@ -108,8 +114,11 @@ public class VariableAnalyzer {
      * inside an if or a loop, because then the compiler's flow analysis is needed.
      */
     private void checkUninitializedVariable(VariableDeclarator variable, List<Issue> issues) {
-        if (variable.getInitializer().isPresent()) return;
-        Node declarationStatement = variable.getParentNode().flatMap(Node::getParentNode).orElse(null);
+        if (variable.getInitializer().isPresent()) return; // "int x = 5;" already has a value
+
+        // In the tree, "int x;" is: VariableDeclarator (x) -> VariableDeclarationExpr -> ExpressionStmt -> BlockStmt
+        Node declarationExpr = variable.getParentNode().orElse(null);
+        Node declarationStatement = declarationExpr == null ? null : declarationExpr.getParentNode().orElse(null);
         if (!(declarationStatement instanceof ExpressionStmt)) return;
         if (!(declarationStatement.getParentNode().orElse(null) instanceof BlockStmt)) return;
 
@@ -118,12 +127,16 @@ public class VariableAnalyzer {
         List<Statement> statements = block.getStatements();
         int start = statements.indexOf(declarationStatement);
 
+        // Look at the statements after the declaration, one by one, in the same block
         for (int i = start + 1; i < statements.size(); i++) {
             Statement statement = statements.get(i);
-            if (isSimpleAssignmentWithoutRead(statement, variable, name)) return;
-            if (AstUtils.modifiesVariable(statement, name)) return;
+            if (isSimpleAssignmentWithoutRead(statement, variable, name)) return; // "x = 3;" gives it a value: fine
+            if (AstUtils.modifiesVariable(statement, name)) return;               // may get a value here: stop
 
-            for (NameExpr reference : AstUtils.findReferences(statement, variable, name)) {
+            List<NameExpr> reads = AstUtils.findReferences(statement, variable, name);
+            if (!reads.isEmpty()) {
+                // The first read happens before any value was assigned
+                NameExpr reference = reads.get(0);
                 issues.add(new Issue("VAR-03", "Uninitialized variable '" + name + "'", Issue.HIGH, Issue.DEFINITE,
                         AstUtils.line(reference), AstUtils.column(reference))
                         .description("'" + name + "' is declared on line " + AstUtils.line(variable)
@@ -136,6 +149,7 @@ public class VariableAnalyzer {
         }
     }
 
+    /** True for "x = 3;": the variable gets a value and its old value is not read (unlike "x = x + 1;"). */
     private boolean isSimpleAssignmentWithoutRead(Statement statement, VariableDeclarator variable, String name) {
         if (!statement.isExpressionStmt()) return false;
         Expression expression = statement.asExpressionStmt().getExpression();
@@ -168,23 +182,36 @@ public class VariableAnalyzer {
      * widening casts, casts of constants that fit, object casts and explicit rounding.
      */
     private void checkUnsafeCast(CastExpr cast, List<Issue> issues) {
-        if (!cast.getType().isPrimitiveType()) return;
+        if (!cast.getType().isPrimitiveType()) return; // object casts such as (String) obj are not checked here
+
+        // Example: (int) price  ->  target = "int", operand = price, source = "double"
         String target = cast.getType().asString();
         Expression operand = AstUtils.unwrap(cast.getExpression());
         String source = TypeUtils.typeOf(operand);
-        if (!TypeUtils.isNarrowing(source, target)) return;
-        if (isConstantThatFits(operand, target)) return;
-        if (isExplicitRounding(operand) && !target.equals("byte") && !target.equals("short") && !target.equals("char")) return;
 
+        // Safe cases are skipped
+        if (!TypeUtils.isNarrowing(source, target)) return;  // int -> long can never lose data
+        if (isConstantThatFits(operand, target)) return;      // (byte) 100 fits into a byte
+        boolean smallTarget = target.equals("byte") || target.equals("short") || target.equals("char");
+        if (isExplicitRounding(operand) && !smallTarget) return; // (int) Math.round(x) shows rounding is intended
+
+        issues.add(unsafeCastIssue(cast, operand, source, target));
+    }
+
+    /** Builds the VAR-06 finding. The explanation depends on what can go wrong with this kind of conversion. */
+    private Issue unsafeCastIssue(CastExpr cast, Expression operand, String source, String target) {
         String risk;
         String exampleFix = null;
         if (TypeUtils.isFloatingPoint(source) && TypeUtils.isIntegral(target)) {
+            // double -> int: decimals are lost
             risk = "The fractional part is cut off (for example 19.99 becomes 19, not 20), "
                     + "and values outside the " + target + " range (" + TypeUtils.rangeOf(target) + ") overflow.";
             exampleFix = "(" + target + ") Math.round(" + operand + ")  // rounds to the nearest whole number";
         } else if (source.equals("double") && target.equals("float")) {
+            // double -> float: fewer digits
             risk = "A float has fewer significant digits than a double, so precision may be lost.";
         } else {
+            // long -> int and similar: big values wrap around
             risk = "Values outside the " + target + " range (" + TypeUtils.rangeOf(target)
                     + ") silently overflow and wrap around to a different number.";
             if (source.equals("long") && target.equals("int")) {
@@ -192,11 +219,11 @@ public class VariableAnalyzer {
             }
         }
 
-        issues.add(new Issue("VAR-06", "Unsafe narrowing conversion (" + source + " to " + target + ")",
+        return new Issue("VAR-06", "Unsafe narrowing conversion (" + source + " to " + target + ")",
                 Issue.MEDIUM, Issue.POTENTIAL, AstUtils.line(cast), AstUtils.column(cast))
                 .description("The cast " + cast + " converts a " + source + " value to " + target + ". " + risk)
                 .suggestion("Make sure the value always fits, round it explicitly, or keep the wider type " + source + ".")
-                .exampleFix(exampleFix));
+                .exampleFix(exampleFix);
     }
 
     private boolean isConstantThatFits(Expression operand, String target) {

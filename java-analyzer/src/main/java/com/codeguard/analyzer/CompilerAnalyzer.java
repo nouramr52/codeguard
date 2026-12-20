@@ -293,7 +293,13 @@ public class CompilerAnalyzer {
                 .suggestion("Fix this compilation error; the program cannot run until the whole file compiles.");
     }
 
-    /** Remembers which statically imported names (or all names, for "import static x.Y.*") are not available. */
+    /**
+     * Runs before the errors are mapped, and remembers what comes from libraries CodeGuard does not have:
+     * - unavailableStaticMembers: names from "import static org.lib.Tools.check;"  (here: "check")
+     * - unavailableStaticWildcard: true after "import static org.lib.Tools.*;"     (any name may come from it)
+     * - externalTypeSeen: true when some class or package could not be found
+     * Later, an unknown name that matches one of these becomes a warning instead of a defect.
+     */
     private void collectExternalReferences(String[] sourceLines) {
         unavailableStaticMembers.clear();
         unavailableStaticWildcard = false;
@@ -320,11 +326,14 @@ public class CompilerAnalyzer {
             return true;
         }
         if (!error.getCode().startsWith("compiler.err.cant.resolve")) return false;
-        String kind = symbolOf(error)[0];
+        String kind = symbolOf(error).kind();
         return kind.equals("class") || kind.equals("package");
     }
 
-    /** True for an enum constant written as a case label, for example "case ACTIVE:" or "case A, B ->". */
+    /**
+     * True for an enum constant written as a case label, for example "case ACTIVE:" or "case A, B ->".
+     * The pattern means: the word "case", then optionally other labels followed by commas, then this name.
+     */
     private static boolean isCaseLabel(String[] sourceLines, int line, String name) {
         if (line < 1 || line > sourceLines.length) return false;
         return Pattern.compile("\\bcase\\s+(?:[\\w$.]+\\s*,\\s*)*" + Pattern.quote(name) + "\\b").matcher(sourceLines[line - 1]).find();
@@ -340,8 +349,19 @@ public class CompilerAnalyzer {
         return parenthesis < 0 ? symbolName : symbolName.substring(0, parenthesis);
     }
 
-    /** Reads {kind, name} from the "symbol:   variable total" line of the compiler message. */
-    private static String[] symbolOf(CompilerDiagnostic error) {
+    /** What the compiler could not find: its kind ("variable", "method", "class" or "package") and its name. */
+    private record Symbol(String kind, String name) {
+    }
+
+    /**
+     * Reads the symbol from the compiler message. javac writes it on its own line, for example:
+     * <pre>
+     *   cannot find symbol
+     *     symbol:   variable total
+     * </pre>
+     * which gives kind "variable" and name "total".
+     */
+    private static Symbol symbolOf(CompilerDiagnostic error) {
         String kind = "";
         String name = "";
         for (String detail : error.getMessage().split("\n")) {
@@ -352,7 +372,7 @@ public class CompilerAnalyzer {
                 name = parts.length > 1 ? parts[1] : "";
             }
         }
-        return new String[] {kind, name};
+        return new Symbol(kind, name);
     }
 
     private static Issue undefinedVariableIssue(String name, int line, int column) {
@@ -381,12 +401,20 @@ public class CompilerAnalyzer {
         return null;
     }
 
+    /**
+     * "cannot find symbol" errors. The decision is made in four steps:
+     * 1. the name comes from a library CodeGuard does not have  -> warning, not a defect
+     * 2. an unknown variable                                    -> VAR-02 (undefined variable)
+     * 3. an unknown class or package                            -> warning, probably an external library
+     * 4. anything else, for example an unknown method           -> CMP-01
+     */
     private Issue mapUnresolvedSymbol(CompilerDiagnostic error, AnalysisResult result, String[] sourceLines) {
-        String[] symbol = symbolOf(error);
-        String kind = symbol[0];
-        String name = symbol[1];
+        Symbol symbol = symbolOf(error);
+        String kind = symbol.kind();
+        String name = symbol.name();
         int line = error.getLine();
 
+        // Step 1
         String externalWarning = externalDependencyWarning(kind, name, line, sourceLines);
         if (externalWarning != null) {
             result.addWarning(externalWarning);
@@ -398,15 +426,18 @@ public class CompilerAnalyzer {
         if (kind.equals("variable") && name.matches("[A-Z][a-z0-9]+[A-Za-z0-9]*")) {
             kind = "class";
         }
+        // Step 2
         if (kind.equals("variable")) {
             return undefinedVariableIssue(name, line, error.getColumn());
         }
+        // Step 3
         if (kind.equals("class") || kind.equals("package")) {
             result.addWarning("Line " + line + ": unresolved type '" + name + "'. It is not declared in this file or in the "
                     + "standard Java library, so it may come from an external dependency. CodeGuard does not load external "
                     + "libraries, so this is not counted as a defect (check the spelling if it should exist).");
             return null;
         }
+        // Step 4
         String title = kind.equals("method") ? "Undefined method" : "Unresolved symbol";
         return new Issue("CMP-01", title, Issue.HIGH, Issue.DEFINITE, line, error.getColumn())
                 .description("The compiler cannot find the " + (kind.isEmpty() ? "symbol" : kind) + " '" + name + "'.")

@@ -69,6 +69,18 @@ public final class AstUtils {
      * It walks from the usage up through the enclosing blocks, exactly like the
      * compiler looks for a declaration that is visible at that point.
      *
+     * <p>Example: in
+     * <pre>
+     * void pay(int amount) {          // 3. method parameters: "amount" found here
+     *     int total = 0;              // 2. block statements before the use: "total" found here
+     *     if (amount > 0) {
+     *         total = total + amount; // 1. start here and walk up: if -> block -> method
+     *     }
+     * }
+     * </pre>
+     * Each step up asks "does this parent declare the name before the child?" The search stops at the
+     * method, because names outside it are fields, not local variables.
+     *
      * @return the declaring node (VariableDeclarator, Parameter or TypePatternExpr),
      *         or null when the name is a field or cannot be found locally
      */
@@ -242,7 +254,10 @@ public final class AstUtils {
                 && parent.getParentNode().orElse(null) instanceof LocalClassDeclarationStmt;
     }
 
-    /** All name expressions inside {@code scope} that refer to the given declaration. */
+    /**
+     * All name expressions inside {@code scope} that refer to the given declaration. Two variables can have
+     * the same name in different blocks, so each use is checked with findLocalDeclaration.
+     */
     public static List<NameExpr> findReferences(Node scope, Node declaration, String name) {
         List<NameExpr> references = new ArrayList<>();
         for (NameExpr nameExpr : scope.findAll(NameExpr.class)) {
